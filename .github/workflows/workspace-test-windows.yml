@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: workspace-test-windows-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   installer:
     if: >-
@@ -64,7 +68,10 @@ jobs:
           }
           Copy-Item $installers[0].FullName workspace-test-artifact
           Copy-Item LICENSE, docs/WINDOWS-WORKSPACE-TEST.md workspace-test-artifact
-          git archive --format=zip --output=workspace-test-artifact/Chessora-source.zip $commit
+          git archive --format=zip --output=workspace-test-artifact/Chessora-source.zip $commit -- . ':(exclude)src-tauri/resources/vision/chessq-lite-v4.safetensors'
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Could not create the corresponding source archive'
+          }
           "$commit" | Set-Content workspace-test-artifact/SOURCE-COMMIT.txt
           Get-FileHash $installers[0].FullName -Algorithm SHA256 |
             ForEach-Object { "$($_.Hash)  $($installers[0].Name)" } |
