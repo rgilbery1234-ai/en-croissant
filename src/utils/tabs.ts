@@ -1,3 +1,4 @@
+import { notifications } from "@mantine/notifications";
 import { resolve, tempDir } from "@tauri-apps/api/path";
 import { save } from "@tauri-apps/plugin-dialog";
 import { copyFile } from "@tauri-apps/plugin-fs";
@@ -6,8 +7,10 @@ import type { StoreApi } from "zustand";
 import { commands } from "@/bindings";
 import { type FileMetadata, fileMetadataSchema } from "@/components/files/file";
 import type { TreeStoreState } from "@/state/store/tree";
+import { trackFileStorageWrite } from "@/state/utils";
 import { getPGN, parsePGN } from "./chess";
 import { type GameHeaders, getGameName } from "./treeReducer";
+import { unwrap } from "./unwrap";
 
 const INVALID_FILENAME_CHARS = /[\\/:*?"<>|]+/g;
 
@@ -147,7 +150,16 @@ export async function isInTempDir(filePath: string): Promise<boolean> {
     return normalize(filePath).startsWith(normalize(tmp));
 }
 
-export async function saveToFile({
+export async function saveToFile(options: Parameters<typeof writeSavedGame>[0]) {
+    try {
+        return await trackFileStorageWrite(writeSavedGame(options));
+    } catch (error) {
+        notifications.show({ title: "Could not save game", message: String(error), color: "red" });
+        return false;
+    }
+}
+
+async function writeSavedGame({
     dir,
     tab,
     setCurrentTab,
@@ -177,9 +189,9 @@ export async function saveToFile({
     })}\n\n`;
 
     if (databaseOrigin) {
-        await commands.writeDbGame(databaseOrigin.database, databaseOrigin.gameId, pgn);
+        unwrap(await commands.writeDbGame(databaseOrigin.database, databaseOrigin.gameId, pgn));
         store.getState().save();
-        return;
+        return true;
     }
 
     if (fileOrigin && !(isTempFile && isUserSave)) {
@@ -198,7 +210,7 @@ export async function saveToFile({
             ],
         });
         if (userChoice === null) {
-            return;
+            return false;
         }
         if (userChoice.endsWith(".pgn")) {
             filePath = userChoice;
@@ -235,6 +247,7 @@ export async function saveToFile({
             };
         });
     }
-    await commands.writeGame(filePath, fileOrigin?.gameNumber ?? 0, pgn);
+    unwrap(await commands.writeGame(filePath, fileOrigin?.gameNumber ?? 0, pgn));
     store.getState().save();
+    return true;
 }
