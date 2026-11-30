@@ -236,6 +236,11 @@ fn main() {
             #[cfg(desktop)]
             app.handle().plugin(tauri_plugin_cli::init())?;
 
+            #[cfg(target_os = "windows")]
+            if app.config().plugins.0.contains_key("updater") {
+                app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
+            }
+
             log::info!("Finished rust initialization");
 
             Ok(())
