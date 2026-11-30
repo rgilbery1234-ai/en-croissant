@@ -58,9 +58,9 @@ export function createZodStorage<Value>(
     };
 }
 
-const pendingWrites = new Set<Promise<void>>();
+const pendingWrites = new Set<Promise<unknown>>();
 
-function trackFileStorageWrite(result: PromiseLike<void>) {
+export function trackFileStorageWrite<T>(result: PromiseLike<T>) {
     const write = Promise.resolve(result);
     pendingWrites.add(write);
     const done = () => {
