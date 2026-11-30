@@ -15,6 +15,7 @@ import { useHotkeys } from "react-hotkeys-hook";
 import { useTranslation } from "react-i18next";
 import useSWRImmutable from "swr/immutable";
 import { match } from "ts-pattern";
+import { channel, checkForUpdate } from "@/features/updates/updater";
 import type { Dirs } from "@/App";
 import AboutModal from "@/components/About";
 import { SideBar } from "@/components/Sidebar";
@@ -285,6 +286,15 @@ function RootLayout() {
             },
           },
           { label: "divider" },
+          ...(channel
+            ? [
+                {
+                  label: "Check for updates",
+                  id: "check_for_updates",
+                  action: () => void checkForUpdate(),
+                },
+              ]
+            : []),
           ...(!isMacOS ? [aboutOption] : []),
         ],
       },

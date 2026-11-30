@@ -1,3 +1,4 @@
+import UpdateSettings from "@/features/updates/UpdateSettings";
 import {
   ActionIcon,
   Card,
@@ -826,6 +827,7 @@ export default function Page() {
             <Tabs.Tab value="repertoire" leftSection={<IconBook size="1rem" />}>
               {t("Settings.Repertoire")}
             </Tabs.Tab>
+            <Tabs.Tab value="updates">Updates</Tabs.Tab>
             <Tabs.Tab value="privacy" leftSection={<IconShield size="1rem" />}>
               {t("Settings.Privacy")}
             </Tabs.Tab>
@@ -939,6 +941,9 @@ export default function Page() {
                   {renderCategorySettings("repertoire")}
                 </Tabs.Panel>
 
+                <Tabs.Panel value="updates">
+                  <UpdateSettings />
+                </Tabs.Panel>
                 <Tabs.Panel value="privacy">
                   <Text size="lg" fw={500} className={classes.title}>
                     {t("Settings.Privacy")}
