@@ -122,9 +122,26 @@ export function useDefaultDatabases(opened: boolean) {
             method: "GET",
         });
         if (!data.ok) {
-            throw new Error("Failed to fetch engines");
+            throw new Error("Failed to fetch the database catalog");
         }
-        return (await data.json()) as SuccessDatabaseInfo[];
+        const catalog = (await data.json()) as SuccessDatabaseInfo[];
+        return [
+            ...catalog,
+            {
+                type: "success",
+                title: "World Championship 2024",
+                description:
+                    "14 games from PGN Mentor. Downloads as PGN and converts to Chessora SQLite.",
+                downloadLink: "https://www.pgnmentor.com/events/WorldChamp2024.pgn",
+                game_count: 14,
+                player_count: 2,
+                event_count: 1,
+                filename: "World Championship 2024.db3",
+                file: "",
+                storage_size: BigInt(9670),
+                indexed: false,
+            } as SuccessDatabaseInfo,
+        ];
     });
     return {
         defaultDatabases: data,
