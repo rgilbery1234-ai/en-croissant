@@ -6,7 +6,7 @@ const pendingWrites = new Map<string, StorageValue<unknown>>();
 let flushTimeout: ReturnType<typeof setTimeout> | null = null;
 let flushHandlersBound = false;
 
-function flush() {
+export function flushSessionStorage() {
     if (pendingWrites.size === 0) {
         return;
     }
@@ -25,7 +25,7 @@ function scheduleFlush(delay: number) {
 
     flushTimeout = setTimeout(() => {
         flushTimeout = null;
-        flush();
+        flushSessionStorage();
     }, delay);
 }
 
@@ -40,7 +40,7 @@ function bindFlushHandlers() {
             flushTimeout = null;
         }
 
-        flush();
+        flushSessionStorage();
     };
 
     window.addEventListener("beforeunload", flushAndClearTimeout);
