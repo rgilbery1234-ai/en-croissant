@@ -144,7 +144,10 @@ try {
       `Incompatible database was not rejected safely: ${reason || "command succeeded"}`,
     );
   }
-  await importSource("https://raw.githubusercontent.com/niklasf/python-chess/28c7159ebd30de52bc5ed4c06860d8cdf3ac0384/data/pgn/kasparov-deep-blue-1997.pgn", database);
+  await importSource(
+    "https://raw.githubusercontent.com/niklasf/python-chess/28c7159ebd30de52bc5ed4c06860d8cdf3ac0384/data/pgn/kasparov-deep-blue-1997.pgn",
+    database,
+  );
   const info = await invoke(socket, "get_db_info", { file: database });
   if (info.game_count !== 6 || info.storage_size <= 0)
     throw new Error("Unexpected converted database metadata.");
