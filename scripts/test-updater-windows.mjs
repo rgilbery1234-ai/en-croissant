@@ -115,7 +115,7 @@ try {
   console.log("Bootstrap launches with the feed offline.");
   const referenceDir = join(process.env.APPDATA, identity, "integration-db");
   mkdirSync(referenceDir, { recursive: true });
-  const database = join(referenceDir, "World Championship 2024.db3");
+  const database = join(referenceDir, "Kasparov vs. Deep Blue (1997).db3");
   const importSource = (source, destination) =>
     invoke(
       socket,
@@ -127,7 +127,7 @@ try {
         description: null,
         remote: true,
         destination,
-        title: "World Championship 2024",
+        title: "Kasparov vs. Deep Blue (1997)",
       },
       60000,
     );
@@ -144,9 +144,9 @@ try {
       `Incompatible database was not rejected safely: ${reason || "command succeeded"}`,
     );
   }
-  await importSource("https://www.pgnmentor.com/events/WorldChamp2024.pgn", database);
+  await importSource("https://raw.githubusercontent.com/niklasf/python-chess/28c7159ebd30de52bc5ed4c06860d8cdf3ac0384/data/pgn/kasparov-deep-blue-1997.pgn", database);
   const info = await invoke(socket, "get_db_info", { file: database });
-  if (info.game_count !== 14 || info.storage_size <= 0)
+  if (info.game_count !== 6 || info.storage_size <= 0)
     throw new Error("Unexpected converted database metadata.");
   const search = await invoke(socket, "search_position", {
     file: database,
@@ -157,7 +157,7 @@ try {
   });
   if (!search[0]?.length) throw new Error("Converted database returned no opening statistics.");
   console.log(
-    "Downloaded and converted the live 14-game catalogue PGN, opened SQLite and retrieved opening statistics.",
+    "Downloaded and converted the live six-game catalogue PGN, opened SQLite and retrieved opening statistics.",
   );
 
   async function serve(mode) {
