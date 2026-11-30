@@ -54,6 +54,8 @@ const colorSchemeManager = localStorageColorSchemeManager({
   key: "mantine-color-scheme",
 });
 
+import UpdateDialog from "@/features/updates/UpdateDialog";
+import { checkOnStartup } from "@/features/updates/updater";
 import ErrorComponent from "@/components/ErrorComponent";
 import { getDatabasesDir, getDocumentDir, getEnginesDir, getPuzzlesDir } from "@/utils/directories";
 import { initUserAgent } from "@/utils/http";
@@ -133,6 +135,7 @@ function useAppStartup() {
       await commands.closeSplashscreen();
       await initUserAgent();
 
+      checkOnStartup();
       const detach = await attachConsole();
       info("React app started successfully");
 
@@ -248,6 +251,7 @@ export default function App() {
         <ContextMenuProvider>
           <Notifications />
           <RouterProvider router={router} />
+          <UpdateDialog />
         </ContextMenuProvider>
       </MantineProvider>
     </DndProvider>
