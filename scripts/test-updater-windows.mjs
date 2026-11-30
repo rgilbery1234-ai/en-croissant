@@ -64,12 +64,21 @@ function evaluate(socket, expression, timeout = 15000) {
   });
 }
 
-const invoke = (socket, command, args, timeout) =>
-  evaluate(
+async function invoke(socket, command, args, timeout) {
+  const result = await evaluate(
     socket,
-    `window.__TAURI_INTERNALS__.invoke(${JSON.stringify(command)},${JSON.stringify(args)})`,
+    `(async () => {
+    try {
+      return { ok: true, value: await window.__TAURI_INTERNALS__.invoke(${JSON.stringify(command)}, ${JSON.stringify(args)}) };
+    } catch (error) {
+      return { ok: false, error: String(error) };
+    }
+  })()`,
     timeout,
   );
+  if (!result.ok) throw new Error(result.error);
+  return result.value;
+}
 
 let feed;
 let socket;
@@ -108,23 +117,33 @@ try {
   mkdirSync(referenceDir, { recursive: true });
   const database = join(referenceDir, "World Championship 2024.db3");
   const importSource = (source, destination) =>
-    invoke(socket, "install_reference_database", {
-      id: "integration-db",
-      source,
-      remote: true,
-      destination,
-      title: "World Championship 2024",
-    });
+    invoke(
+      socket,
+      "install_reference_database",
+      {
+        id: "integration-db",
+        source,
+        extraSources: null,
+        description: null,
+        remote: true,
+        destination,
+        title: "World Championship 2024",
+      },
+      60000,
+    );
   const incompatible = join(referenceDir, "MillionBase.db3");
-  const rejected = await importSource(
+  const reason = await importSource(
     "https://db.encroissant.org/MillionBase.duckdb",
     incompatible,
   ).then(
-    () => false,
-    (error) => String(error).includes("DuckDB"),
+    () => "",
+    (error) => error.message,
   );
-  if (!rejected || existsSync(incompatible))
-    throw new Error("Incompatible database was not rejected safely.");
+  if (!reason.includes("DuckDB") || existsSync(incompatible)) {
+    throw new Error(
+      `Incompatible database was not rejected safely: ${reason || "command succeeded"}`,
+    );
+  }
   await importSource("https://www.pgnmentor.com/events/WorldChamp2024.pgn", database);
   const info = await invoke(socket, "get_db_info", { file: database });
   if (info.game_count !== 14 || info.storage_size <= 0)
