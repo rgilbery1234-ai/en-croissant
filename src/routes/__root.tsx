@@ -199,7 +199,7 @@ function RootLayout() {
         id: aboutOption.id,
         action: aboutOption.action,
       },
-      checkForUpdatesOption,
+      ...(import.meta.env.VITE_CHESSORA_WORKSPACE_TEST === "1" ? [] : [checkForUpdatesOption]),
       { label: "divider" },
       {
         label: t("SideBar.Settings") + "...",
@@ -354,7 +354,10 @@ function RootLayout() {
             },
           },
           { label: "divider" },
-          ...(!isMacOS ? [checkForUpdatesOption, aboutOption] : []),
+          ...(!isMacOS ? [aboutOption] : []),
+          ...(!isMacOS && import.meta.env.VITE_CHESSORA_WORKSPACE_TEST !== "1"
+            ? [checkForUpdatesOption]
+            : []),
         ],
       },
     ],

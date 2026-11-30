@@ -35,10 +35,14 @@ export async function getDocumentDir(): Promise<string> {
         return ensureDirectory(customDir);
     }
 
+    const folder =
+        import.meta.env.VITE_CHESSORA_WORKSPACE_TEST === "1"
+            ? "Chessora Workspace Test"
+            : "EnCroissant";
     try {
-        return ensureDirectory(await resolve(await documentDir(), "EnCroissant"));
+        return ensureDirectory(await resolve(await documentDir(), folder));
     } catch {
-        return ensureDirectory(await resolve(await homeDir(), "EnCroissant"));
+        return ensureDirectory(await resolve(await homeDir(), folder));
     }
 }
 

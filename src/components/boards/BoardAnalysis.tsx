@@ -25,7 +25,6 @@ import {
   currentTabAtom,
   currentTabSelectedAtom,
   enableAllAtom,
-  isCompactLayoutAtom,
   practiceStateAtom,
   tabsAtom,
 } from "@/state/atoms";
@@ -46,7 +45,9 @@ import BoardControls from "./BoardControls";
 import EditingCard from "./EditingCard";
 import EvalListener from "./EvalListener";
 
-function BoardAnalysis() {
+import classes from "./BoardAnalysis.module.css";
+
+function BoardAnalysis({ isCompact }: { isCompact: boolean }) {
   const { t } = useTranslation();
 
   const [editingMode, setEditingMode] = useAtom(currentBoardEditingAtom);
@@ -180,8 +181,6 @@ function BoardAnalysis() {
     ],
   ]);
 
-  const isCompact = useAtomValue(isCompactLayoutAtom);
-
   const notationPanel = editingMode ? (
     <EditingCard
       boardRef={boardRef}
@@ -219,17 +218,11 @@ function BoardAnalysis() {
         />
       </Portal>
       <Portal target="#topRight" style={{ height: "100%" }}>
-        <Paper
-          withBorder
-          style={{
-            height: "100%",
-          }}
-          pos="relative"
-        >
+        <Paper withBorder h="100%" className={classes.tools} pos="relative">
           <Tabs
             w="100%"
             h="100%"
-            value={currentTabSelected}
+            value={!isCompact && currentTabSelected === "moves" ? "info" : currentTabSelected}
             onChange={(v) => setCurrentTabSelected(v || (isCompact ? "moves" : "info"))}
             keepMounted={false}
             activateTabWithKeyboard={false}
@@ -237,15 +230,10 @@ function BoardAnalysis() {
               display: "flex",
               flexDirection: "column",
             }}
-            styles={{
-              tabLabel: {
-                flex: 0,
-              },
-              tab: {
-                display: "flex",
-                justifyContent: "center",
-                gap: "0.3rem",
-              },
+            classNames={{
+              list: classes.tabsList,
+              tab: classes.tab,
+              panel: classes.panel,
             }}
           >
             <Tabs.List grow>
@@ -272,26 +260,22 @@ function BoardAnalysis() {
                 {t("Board.Tabs.Info")}
               </Tabs.Tab>
             </Tabs.List>
-            {isCompact && (
-              <Tabs.Panel value="moves" flex={1} style={{ overflowY: "hidden" }}>
-                {notationPanel}
-              </Tabs.Panel>
-            )}
+            {isCompact && <Tabs.Panel value="moves">{notationPanel}</Tabs.Panel>}
             {isRepertoire && (
-              <Tabs.Panel value="practice" flex={1} style={{ overflowY: "hidden" }}>
+              <Tabs.Panel value="practice">
                 <PracticePanel />
               </Tabs.Panel>
             )}
-            <Tabs.Panel value="info" flex={1} style={{ overflowY: "hidden" }}>
+            <Tabs.Panel value="info">
               <InfoPanel addGame={addGame} />
             </Tabs.Panel>
-            <Tabs.Panel value="database" flex={1} style={{ overflowY: "hidden" }}>
+            <Tabs.Panel value="database">
               <DatabasePanel />
             </Tabs.Panel>
-            <Tabs.Panel value="annotate" flex={1} style={{ overflowY: "hidden" }}>
+            <Tabs.Panel value="annotate">
               <AnnotationPanel />
             </Tabs.Panel>
-            <Tabs.Panel value="analysis" flex={1} style={{ overflowY: "hidden" }}>
+            <Tabs.Panel value="analysis">
               <AnalysisPanel />
             </Tabs.Panel>
           </Tabs>

@@ -1,0 +1,73 @@
+name: Chessora Workspace Test (Windows x64)
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  installer:
+    if: >-
+      github.repository == 'rgilbery1234-ai/en-croissant' &&
+      (github.ref == 'refs/heads/feature/workspace-layout' ||
+       (github.event.pull_request.head.repo.full_name == github.repository &&
+        github.head_ref == 'feature/workspace-layout'))
+    runs-on: windows-2022
+    timeout-minutes: 120
+    env:
+      VITE_CHESSORA_WORKSPACE_TEST: "1"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: ./src-tauri -> target
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint:ci
+      - run: pnpm test
+      - name: Fetch and verify the AIX extension
+        shell: pwsh
+        run: |
+          $url = 'https://github.com/franciscoBSalgueiro/aix/releases/download/dev-3951342/aixchess-v2.0.0-extension-windows_amd64.duckdb_extension'
+          Invoke-WebRequest $url -OutFile aixchess.duckdb_extension
+          $digest = (Get-FileHash aixchess.duckdb_extension -Algorithm SHA256).Hash
+          if ($digest -ne 'c524591043cc5da86482d02487f6ef333b1fb0ceee6989a2444fafc66732b7ab') {
+            throw 'AIX extension checksum mismatch'
+          }
+      - name: Build the isolated NSIS installer
+        run: pnpm tauri build --target x86_64-pc-windows-msvc --bundles nsis --config src-tauri/tauri.chessora-test.conf.json -- --locked
+      - name: Collect installer and corresponding application source
+        shell: pwsh
+        run: |
+          $commit = git rev-parse HEAD
+          New-Item -ItemType Directory -Path workspace-test-artifact
+          $installers = @(Get-ChildItem src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis -Filter '*setup.exe' -File)
+          if ($installers.Count -ne 1 -or $installers[0].Name -notlike 'Chessora*') {
+            throw 'Expected exactly one Chessora setup executable'
+          }
+          Copy-Item $installers[0].FullName workspace-test-artifact
+          Copy-Item LICENSE, docs/WINDOWS-WORKSPACE-TEST.md workspace-test-artifact
+          git archive --format=zip --output=workspace-test-artifact/Chessora-source.zip $commit
+          "$commit" | Set-Content workspace-test-artifact/SOURCE-COMMIT.txt
+          Get-FileHash $installers[0].FullName -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash)  $($installers[0].Name)" } |
+            Set-Content workspace-test-artifact/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Chessora-workspace-test-windows-x64
+          path: workspace-test-artifact/
+          if-no-files-found: error

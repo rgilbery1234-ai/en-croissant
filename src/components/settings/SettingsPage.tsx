@@ -53,6 +53,7 @@ import {
   showArrowsAtom,
   showConsecutiveArrowsAtom,
   showCoordinatesAtom,
+  workspaceLayoutAtom,
   showDestsAtom,
   showVariationArrowsAtom,
   snapArrowsAtom,
@@ -181,6 +182,7 @@ export default function Page() {
   const [moveMethod, setMoveMethod] = useAtom(moveMethodAtom);
   const [pieceAnimation, setPieceAnimation] = useAtom(pieceAnimationAtom);
   const [moveNotationType, setMoveNotationType] = useAtom(moveNotationTypeAtom);
+  const [workspaceLayout, setWorkspaceLayout] = useAtom(workspaceLayoutAtom);
   const [showCoordinates, setShowCoordinates] = useAtom(showCoordinatesAtom);
   const [materialDisplay, setMaterialDisplay] = useAtom(materialDisplayAtom);
   const [defaultPanelTab, setDefaultPanelTab] = useAtom(defaultPanelTabAtom);
@@ -189,6 +191,30 @@ export default function Page() {
   const settings: SettingItem[] = useMemo(
     () => [
       // Board settings
+      {
+        id: "workspace-layout",
+        category: "board",
+        title: t("Settings.WorkspaceLayout"),
+        description: t("Settings.WorkspaceLayout.Desc"),
+        keywords: ["layout", "split", "horizontal", "vertical", "automatic"],
+        render: () => (
+          <Select
+            aria-label={t("Settings.WorkspaceLayout")}
+            data={[
+              { label: t("Settings.WorkspaceLayout.Automatic"), value: "automatic" },
+              { label: t("Settings.WorkspaceLayout.Horizontal"), value: "horizontal" },
+              { label: t("Settings.WorkspaceLayout.Vertical"), value: "vertical" },
+            ]}
+            allowDeselect={false}
+            value={workspaceLayout}
+            onChange={(value) => {
+              if (value === "automatic" || value === "horizontal" || value === "vertical") {
+                setWorkspaceLayout(value);
+              }
+            }}
+          />
+        ),
+      },
       {
         id: "piece-dest",
         category: "board",
@@ -691,6 +717,8 @@ export default function Page() {
       setPieceAnimation,
       isNative,
       showCoordinates,
+      workspaceLayout,
+      setWorkspaceLayout,
       materialDisplay,
       filesDirectory,
       databasesDirectory,

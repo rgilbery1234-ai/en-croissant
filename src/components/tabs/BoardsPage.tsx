@@ -2,13 +2,13 @@ import { DragDropContext, Draggable, Droppable } from "@hello-pangea/dnd";
 import { ActionIcon, Box, ScrollArea, Tabs } from "@mantine/core";
 import { useElementSize, useHotkeys } from "@mantine/hooks";
 import { IconPlus } from "@tabler/icons-react";
-import { useAtom, useAtomValue, useSetAtom, useStore } from "jotai";
+import { useAtom, useAtomValue, useStore } from "jotai";
 import { type ReactNode, startTransition, useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Mosaic, type MosaicNode } from "react-mosaic-component";
 import { match } from "ts-pattern";
 import { commands } from "@/bindings";
-import { activeTabAtom, isCompactLayoutAtom, showTabBarAtom, tabsAtom } from "@/state/atoms";
+import { activeTabAtom, showTabBarAtom, tabsAtom, workspaceLayoutAtom } from "@/state/atoms";
 import { keyMapAtom } from "@/state/keybinds";
 import { createDebouncedSessionStorage } from "@/state/store/debouncedStorage";
 import { createTreeStore } from "@/state/store/tree";
@@ -281,7 +281,7 @@ export default function BoardsPage() {
         </ScrollArea>
       )}
       {tabs.map((tab) => (
-        <Tabs.Panel key={tab.value} value={tab.value} h="100%" w="100%" pb="sm" px="xs">
+        <Tabs.Panel key={tab.value} value={tab.value} flex={1} mih={0} w="100%" pb="sm" px="xs">
           <TabSwitch tab={tab} />
         </Tabs.Panel>
       ))}
@@ -328,12 +328,12 @@ const compactWindowsStateAtom = atomWithStorage<WindowsState>("compactWindowsSta
 
 function TabSwitch({ tab }: { tab: Tab }) {
   const { ref: containerRef, width } = useElementSize();
-  const setIsCompactLayout = useSetAtom(isCompactLayoutAtom);
-  const isCompact = width > 0 && width < 850;
-
-  useEffect(() => {
-    setIsCompactLayout(isCompact);
-  }, [isCompact, setIsCompactLayout]);
+  const layout = useAtomValue(workspaceLayoutAtom);
+  const isNarrow = width > 0 && width < 850;
+  const isCompact =
+    tab.type === "analysis"
+      ? layout === "vertical" || (layout === "automatic" && isNarrow)
+      : isNarrow;
 
   const [windowsState, setWindowsState] = useAtom(windowsStateAtom);
   const [compactWindowsState, setCompactWindowsState] = useAtom(compactWindowsStateAtom);
@@ -354,7 +354,12 @@ function TabSwitch({ tab }: { tab: Tab }) {
   );
 
   return (
-    <Box ref={containerRef} w="100%" h="100%">
+    <Box
+      ref={containerRef}
+      w="100%"
+      h="100%"
+      className={tab.type === "analysis" ? classes.analysisWorkspace : undefined}
+    >
       {match(tab.type)
         .with("new", () => <NewTabHome id={tab.value} />)
         .with("play", () => (
@@ -374,9 +379,9 @@ function TabSwitch({ tab }: { tab: Tab }) {
               renderTile={(id) => fullLayout[id]}
               value={currentLayoutNode}
               onChange={handleLayoutChange}
-              resize={{ minimumPaneSizePercentage: 0 }}
+              resize={{ minimumPaneSizePercentage: 25 }}
             />
-            <BoardAnalysis />
+            <BoardAnalysis isCompact={isCompact} />
           </TreeStateProvider>
         ))
         .with("puzzles", () => (
