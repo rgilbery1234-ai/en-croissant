@@ -113,6 +113,147 @@ try {
   );
   if (!offline) throw new Error("Expected the offline endpoint check to fail.");
   console.log("Bootstrap launches with the feed offline.");
+  const repertoireDir = join(process.env.RUNNER_TEMP, "Chessora ACL test");
+  mkdirSync(repertoireDir, { recursive: true });
+  const pgnPath = join(repertoireDir, "Native repertoire.pgn");
+  const intro = '[Event "Introduction"]\n[Result "*"]\n\n{A comment-only chapter.} *';
+  const chapters = Array.from(
+    { length: 376 },
+    (_, i) => `[Event "Native chapter ${i + 1}"]\n[Result "*"]\n\n1. ${i === 375 ? "d4" : "e4"} *`,
+  );
+  const source = [intro, ...chapters].join("\n\n") + "\n";
+  writeFileSync(pgnPath, source);
+  writeFileSync(join(repertoireDir, "Native repertoire.info"), '{"type":"repertoire","tags":[]}');
+  const stat = await invoke(socket, "plugin:fs|stat", { path: pgnPath });
+  if (stat.size !== Buffer.byteLength(source)) throw new Error("PGN stat returned the wrong size.");
+  const blocked = await invoke(socket, "plugin:fs|stat", {
+    path: join(repertoireDir, "Native repertoire.info"),
+  }).then(
+    () => false,
+    (error) => /forbidden|scope|denied/i.test(error.message),
+  );
+  if (!blocked) throw new Error("Stat unexpectedly permitted a non-PGN outside app directories.");
+
+  await evaluate(
+    socket,
+    `localStorage.setItem("document-dir", ${JSON.stringify(
+      JSON.stringify(repertoireDir),
+    )}); location.reload(); true`,
+  );
+  const waitFor = (expression, name) => until(() => evaluate(socket, expression), name);
+  const clickText = (selector, value) =>
+    evaluate(
+      socket,
+      `(() => {
+      const item = [...document.querySelectorAll(${JSON.stringify(selector)})]
+        .find((item) => item.textContent.trim() === ${JSON.stringify(value)} && item.getClientRects().length);
+      if (!item || item.disabled) return false;
+      item.click();
+      return true;
+    })()`,
+    );
+  const click = (selector, value) => until(() => clickText(selector, value), value);
+  const chooseScope = async (value) => {
+    await waitFor(
+      `(() => {
+      const label = [...document.querySelectorAll("label")].find((label) => label.textContent === "Repertoire scope");
+      if (!label?.control) return false;
+      label.control.click();
+      return true;
+    })()`,
+      "repertoire scope control",
+    );
+    await click('[role="option"]', value);
+  };
+  await waitFor(
+    `(() => {
+    const files = document.querySelector('a[href="/files"]');
+    if (!files) return false;
+    files.click();
+    return true;
+  })()`,
+    "Files page",
+  );
+  await click("span, p", "Native repertoire");
+  await waitFor(
+    `(() => {
+    if (!document.body.innerText.includes("377 Games") && !document.body.innerText.includes("377 games")) return false;
+    const button = document.querySelector("button:has(.tabler-icon-zoom-check)");
+    if (!button) return false;
+    button.click();
+    return true;
+  })()`,
+    "opening the 377-chapter repertoire from Files",
+  );
+  await click('[role="tab"]', "Practice");
+  await chooseScope("Entire repertoire");
+  await waitFor(
+    'document.body.innerText.includes("376 eligible chapters")',
+    "376 playable chapters",
+  );
+  await click("button", "Review next position");
+  await click("button", "End review");
+  await click("label", "Line Training");
+  await click("button", "Start training");
+  const play = async (move) => {
+    await waitFor(
+      `(() => {
+      const input = [...document.querySelectorAll("input")].find(
+        (item) => item.labels?.[0]?.textContent === "Enter move (SAN or UCI)" && item.getClientRects().length
+      );
+      if (!input || input.disabled) return false;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, ${JSON.stringify(move)});
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.form.requestSubmit();
+      return true;
+    })()`,
+      "playing " + move,
+    );
+    await waitFor('document.body.innerText.includes("Line completed")', "completed saved line");
+    await clickText("button", "End session");
+    await click("button", "New session");
+  };
+  await play("d4");
+  await chooseScope("Selected chapters");
+  await waitFor(
+    `(() => {
+    const label = [...document.querySelectorAll("label")].find((label) => label.textContent === "Chapters");
+    if (!label?.control) return false;
+    const input = label.control;
+    input.click();
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, "377. Native chapter 376");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    return true;
+  })()`,
+    "chapter selector",
+  );
+  await click('[role="option"]', "377. Native chapter 376");
+  await waitFor(
+    'document.body.innerText.includes("1 eligible chapters")',
+    "one selected playable chapter",
+  );
+  await click("label", "Position Training");
+  await click("button", "Review next position");
+  await click("button", "End review");
+  await click("label", "Line Training");
+  await click("button", "Start training");
+  await play("d4");
+  await chooseScope("All lines from current position");
+  await waitFor(
+    'document.body.innerText.includes("376 eligible chapters")',
+    "shared-position chapter pool",
+  );
+  await click("label", "Position Training");
+  await click("button", "Review next position");
+  await click("button", "End review");
+  await click("label", "Line Training");
+  await click("button", "Start training");
+  await play("d4");
+  if (readFileSync(pgnPath, "utf8") !== source) throw new Error("Practice changed the source PGN.");
+  console.log(
+    "Native repertoire: indexed 377 chapters, skipped the annotation-only introduction, and exercised Position and Line Training in all three pooled scopes. Source PGN preserved.",
+  );
+
   const referenceDir = join(process.env.APPDATA, identity, "integration-db");
   mkdirSync(referenceDir, { recursive: true });
   const database = join(referenceDir, "Kasparov vs. Deep Blue (1997).db3");

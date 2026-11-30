@@ -61,8 +61,9 @@ export function useScope(
                 )
                 .filter(
                     (chapter) =>
-                        !chapter.tree.headers.orientation ||
-                        chapter.tree.headers.orientation === color,
+                        chapter.tree.root.children.length > 0 &&
+                        (!chapter.tree.headers.orientation ||
+                            chapter.tree.headers.orientation === color),
                 ),
         [chapters, scope, selected, ordinal, active, color],
     );
