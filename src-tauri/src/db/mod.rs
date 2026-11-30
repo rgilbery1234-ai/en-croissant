@@ -524,9 +524,9 @@ pub async fn convert_pgn(
         db.batch_execute(CREATE_TABLES_SQL)?;
         diesel::insert_into(info::table)
             .values([
-                (info::name.eq("Version"), info::value.eq(Some(DATABASE_VERSION))),
-                (info::name.eq("Title"), info::value.eq(Some(title.as_str()))),
-                (info::name.eq("Description"), info::value.eq(Some(description.as_str()))),
+                (info::name.eq("Version"), info::value.eq(Some(DATABASE_VERSION.to_string()))),
+                (info::name.eq("Title"), info::value.eq(Some(title.clone()))),
+                (info::name.eq("Description"), info::value.eq(Some(description.clone()))),
             ])
             .execute(db)?;
     }
