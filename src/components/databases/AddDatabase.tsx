@@ -32,7 +32,6 @@ import { getDatabases, type SuccessDatabaseInfo, useDefaultDatabases } from "@/u
 import { capitalize, formatBytes, formatNumber } from "@/utils/format";
 import { unwrap } from "@/utils/unwrap";
 import FileInput from "../common/FileInput";
-import ProgressButton from "../common/ProgressButton";
 
 interface AddDatabaseFormValues {
   title: string;
@@ -89,19 +88,17 @@ function AddDatabase({
       sourceFileName,
     }));
     try {
-      if (paths.length === 1) {
-        unwrap(
-          await commands.installReferenceDatabase(
-            "local-db-import",
-            paths[0],
-            false,
-            dbPath,
-            title,
-          ),
-        );
-      } else {
-        unwrap(await commands.convertPgn(paths, dbPath, null, title, description ?? null));
-      }
+      unwrap(
+        await commands.installReferenceDatabase(
+          "local-db-import",
+          paths[0],
+          paths.slice(1),
+          description ?? null,
+          false,
+          dbPath,
+          title,
+        ),
+      );
       await setDatabases(await getDatabases());
       return true;
     } catch (error) {
@@ -263,27 +260,32 @@ function DatabaseCard({
 }) {
   const { t } = useTranslation();
   const [databaseDir] = useAtom(storedDatabasesDirAtom);
+  const [operation, setOperation] = useAtom(databaseConversionStateAtom);
 
   const [inProgress, setInProgress] = useState<boolean>(false);
   const [failure, setFailure] = useState<string>();
   const progressId = `db_${databaseId}`;
-  const { clear } = useProgress(progressId);
+  const { clear, progress } = useProgress(progressId);
   const incompatible = database.downloadLink?.split(/[?#]/)[0].toLowerCase().endsWith(".duckdb");
 
   async function downloadDatabase(url: string, name: string) {
-    if (!validDatabaseName(name)) return;
+    if (!validDatabaseName(name) || operation.inProgress) return;
+    setOperation((previous) => ({ ...previous, inProgress: true, targetDatabaseTitle: name }));
     setInProgress(true);
     setFailure(undefined);
     clear();
     try {
       const path = await resolve(databaseDir, `${name}.db3`);
-      unwrap(await commands.installReferenceDatabase(progressId, url, true, path, name));
+      unwrap(
+        await commands.installReferenceDatabase(progressId, url, null, null, true, path, name),
+      );
       await setDatabases(await getDatabases());
     } catch (error) {
       clear();
       setFailure(String(error));
     } finally {
       setInProgress(false);
+      setOperation((previous) => ({ ...previous, inProgress: false, targetDatabaseTitle: null }));
     }
   }
 
@@ -328,20 +330,18 @@ function DatabaseCard({
             </Alert>
           )}
           {failure && <Alert color="red">{failure}</Alert>}
-          <ProgressButton
-            disabled={incompatible}
-            id={progressId}
-            initInstalled={initInstalled}
-            labels={{
-              completed: t("Common.Installed"),
-              action: t("Common.Install"),
-              inProgress: t("Common.Downloading"),
-              finalizing: t("Common.Extracting"),
-            }}
-            onClick={() => downloadDatabase(database.downloadLink!, database.title!)}
-            inProgress={inProgress}
-            setInProgress={setInProgress}
-          />
+          <Button
+            fullWidth
+            loading={inProgress}
+            disabled={incompatible || initInstalled || operation.inProgress}
+            onClick={() => void downloadDatabase(database.downloadLink!, database.title!)}
+          >
+            {initInstalled
+              ? t("Common.Installed")
+              : inProgress
+                ? `${t("Common.Downloading")} ${Math.floor(progress)}%`
+                : t("Common.Install")}
+          </Button>
         </Box>
       </Group>
     </Paper>
