@@ -9,3 +9,5 @@ Training uses a disposable board state. Practice moves, hints, and skips leave t
 The results distinguish first-attempt correct responses, legal moves outside the repertoire, hint-assisted responses, and skips. Legal alternatives in Main Line Only and Assigned Variation receive separate feedback. The preferences and latest 500 line results are stored in Chessora's local profile. Masters and Lichess frequency weighting, custom weights, and adaptive selection are deferred.
 
 A sample PGN with nested Najdorf lines is included at `src/features/lineTraining/najdorf.pgn`. The test installer uses the existing Chessora v0.15.1 installation identity and should be treated as an upgrade of Chessora. Run it only if you want to test this branch. The upstream En Croissant installation remains isolated. [Baseline and installation notes](BASELINE.md)
+
+![Line Training at 760 × 800 with a revealed hint](screenshots/line-training-760x800.png)

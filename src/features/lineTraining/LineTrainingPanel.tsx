@@ -26,11 +26,10 @@ export default function LineTrainingPanel({
   canStart: boolean;
 }) {
   const { config, setPreferences, session, send, selectedPath, error } = training;
-  const [from, setFrom] = useState<string | null>("current");
   const [input, setInput] = useState("");
   const result = session?.results.at(-1);
   const phase = session?.phase;
-  const editable = !session || phase === "ended";
+  const editable = !session;
   const misses = new Map<string, number>();
   for (const result of session?.results ?? []) {
     for (const [key, count] of Object.entries(result.misses))
@@ -62,7 +61,7 @@ export default function LineTrainingPanel({
           <Select
             size="xs"
             label="Starting position"
-            value={selectedPath ? "selected" : from}
+            value={selectedPath ? "selected" : config.startFrom}
             allowDeselect={false}
             data={[
               { value: "current", label: "Current board position" },
@@ -70,8 +69,10 @@ export default function LineTrainingPanel({
               ...(selectedPath ? [{ value: "selected", label: "Selected move in notation" }] : []),
             ]}
             onChange={(value) => {
-              setFrom(value);
-              if (value !== "selected") training.setSelectedPath(null);
+              if (value === "current" || value === "chapter") {
+                change("startFrom", value);
+                training.setSelectedPath(null);
+              }
             }}
           />
           <Select
@@ -168,7 +169,9 @@ export default function LineTrainingPanel({
           <Button
             size="xs"
             disabled={!canStart}
-            onClick={() => training.start(selectedPath ?? (from === "chapter" ? [] : position))}
+            onClick={() =>
+              training.start(selectedPath ?? (config.startFrom === "chapter" ? [] : position))
+            }
           >
             Start training
           </Button>
@@ -299,6 +302,9 @@ export default function LineTrainingPanel({
               <Text size="sm" fw={600}>
                 Session summary
               </Text>
+              <Button size="compact-xs" variant="light" onClick={training.newSession}>
+                New session
+              </Button>
               <Text size="xs">
                 Completed: {session.results.filter((line) => line.completed).length} · Perfect:{" "}
                 {session.results.filter(isPerfect).length}

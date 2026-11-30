@@ -162,6 +162,10 @@ export function useLineTraining(
         sourceMatches,
         start,
         send,
+        newSession: () => {
+            setSession(null);
+            setError(null);
+        },
     };
 }
 

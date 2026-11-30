@@ -5,6 +5,7 @@ import type { TreeNode } from "@/utils/treeReducer";
 
 export const defaults = {
     color: "white" as Color,
+    startFrom: "current" as "current" | "chapter",
     response: "any" as "any" | "main" | "assigned",
     mistake: "retry" as "retry" | "reveal" | "restart",
     count: 1,
