@@ -91,7 +91,10 @@ switch (command) {
     for (const path of [packagePath, configPath])
       writeJson(path, { ...readJson(path), version: arg });
     writeFileSync(cargoPath, read(cargoPath).replace(rootVersion, `version = "${arg}"`));
-    writeFileSync(lockPath, read(lockPath).replace(lockVersion, `$1${arg}"`));
+    writeFileSync(
+      lockPath,
+      read(lockPath).replace(lockVersion, (_, prefix) => `${prefix}${arg}"`),
+    );
     appVersion();
     break;
   }
