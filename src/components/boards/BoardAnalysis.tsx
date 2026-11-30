@@ -1,4 +1,4 @@
-import { Paper, Portal, Stack, Tabs } from "@mantine/core";
+import { Paper, Portal, ScrollArea, SegmentedControl, Stack, Tabs, Text } from "@mantine/core";
 import { useHotkeys, useToggle } from "@mantine/hooks";
 import {
   IconDatabase,
@@ -25,9 +25,12 @@ import {
   enableAllAtom,
   practiceStateAtom,
 } from "@/state/atoms";
+import LineTrainingBoard from "@/features/lineTraining/LineTrainingBoard";
+import LineTrainingPanel, { variation } from "@/features/lineTraining/LineTrainingPanel";
+import { TrainFromHereContext, useLineTraining } from "@/features/lineTraining/useLineTraining";
 import { keyMapAtom } from "@/state/keybinds";
 import { defaultPGN } from "@/utils/chess";
-import { getTabFile, saveToFile } from "@/utils/tabs";
+import { getTabFile, getTabGameNumber, saveToFile } from "@/utils/tabs";
 import DetachedEval from "../common/DetachedEval";
 import GameNotation from "../common/GameNotation";
 import MoveControls from "../common/MoveControls";
@@ -56,6 +59,9 @@ function BoardAnalysis() {
 
   const store = useContext(TreeStateContext)!;
 
+  const root = useStore(store, (s) => s.root);
+  const position = useStore(store, (s) => s.position);
+  const headers = useStore(store, (s) => s.headers);
   const dirty = useStore(store, (s) => s.dirty);
 
   const reset = useStore(store, (s) => s.reset);
@@ -119,7 +125,26 @@ function BoardAnalysis() {
   const [, setReportModalOpen] = useAtom(currentReportModalOpenAtom);
   const practiceTabSelected = useAtomValue(currentPracticeTabAtom);
   const isRepertoire = tabFile?.metadata.type === "repertoire";
-  const practicing = currentTabSelected === "practice" && practiceTabSelected === "train";
+  const training = useLineTraining(
+    root,
+    JSON.stringify([tabFile?.path, getTabGameNumber(currentTab)]),
+    isRepertoire && currentTabSelected === "practice" && !editingMode,
+    headers.orientation ?? "white",
+  );
+  const { setSelectedPath, selectLine } = training;
+  const trainFromHere = useCallback(
+    (path: number[]) => {
+      setSelectedPath(path);
+      selectLine();
+      setCurrentTabSelected("practice");
+    },
+    [setSelectedPath, selectLine, setCurrentTabSelected],
+  );
+  const lineActive = training.active;
+  const practicing =
+    training.mode === "position" &&
+    currentTabSelected === "practice" &&
+    practiceTabSelected === "train";
   const practiceState = useAtomValue(practiceStateAtom);
   const isPracticeRating = practicing && practiceState.phase === "correct";
 
@@ -131,38 +156,46 @@ function BoardAnalysis() {
   }, [practicing, setPracticePath]);
 
   useHotkeys([
-    [keyMap.SAVE_FILE.keys, () => userSaveFile()],
-    [keyMap.CLEAR_SHAPES.keys, () => clearShapes()],
+    [keyMap.SAVE_FILE.keys, () => !lineActive && userSaveFile()],
+    [keyMap.CLEAR_SHAPES.keys, () => !lineActive && clearShapes()],
   ]);
   useHotkeys([
-    [keyMap.ANNOTATION_BRILLIANT.keys, () => !isPracticeRating && setAnnotation("!!")],
-    [keyMap.ANNOTATION_GOOD.keys, () => !isPracticeRating && setAnnotation("!")],
-    [keyMap.ANNOTATION_INTERESTING.keys, () => !isPracticeRating && setAnnotation("!?")],
-    [keyMap.ANNOTATION_DUBIOUS.keys, () => !isPracticeRating && setAnnotation("?!")],
-    [keyMap.ANNOTATION_MISTAKE.keys, () => !isPracticeRating && setAnnotation("?")],
-    [keyMap.ANNOTATION_BLUNDER.keys, () => !isPracticeRating && setAnnotation("??")],
+    [
+      keyMap.ANNOTATION_BRILLIANT.keys,
+      () => !lineActive && !isPracticeRating && setAnnotation("!!"),
+    ],
+    [keyMap.ANNOTATION_GOOD.keys, () => !lineActive && !isPracticeRating && setAnnotation("!")],
+    [
+      keyMap.ANNOTATION_INTERESTING.keys,
+      () => !lineActive && !isPracticeRating && setAnnotation("!?"),
+    ],
+    [keyMap.ANNOTATION_DUBIOUS.keys, () => !lineActive && !isPracticeRating && setAnnotation("?!")],
+    [keyMap.ANNOTATION_MISTAKE.keys, () => !lineActive && !isPracticeRating && setAnnotation("?")],
+    [keyMap.ANNOTATION_BLUNDER.keys, () => !lineActive && !isPracticeRating && setAnnotation("??")],
     [
       keyMap.PRACTICE_TAB.keys,
       () => {
         isRepertoire && setCurrentTabSelected("practice");
       },
     ],
-    [keyMap.ANALYSIS_TAB.keys, () => setCurrentTabSelected("analysis")],
+    [keyMap.ANALYSIS_TAB.keys, () => !lineActive && setCurrentTabSelected("analysis")],
     [
       keyMap.GENERATE_REPORT.keys,
       (e) => {
+        if (lineActive) return;
         setCurrentTabSelected("analysis");
         setAnalysisTab("report");
         setReportModalOpen(true);
         e.preventDefault();
       },
     ],
-    [keyMap.DATABASE_TAB.keys, () => setCurrentTabSelected("database")],
-    [keyMap.ANNOTATE_TAB.keys, () => setCurrentTabSelected("annotate")],
-    [keyMap.INFO_TAB.keys, () => setCurrentTabSelected("info")],
+    [keyMap.DATABASE_TAB.keys, () => !lineActive && setCurrentTabSelected("database")],
+    [keyMap.ANNOTATE_TAB.keys, () => !lineActive && setCurrentTabSelected("annotate")],
+    [keyMap.INFO_TAB.keys, () => !lineActive && setCurrentTabSelected("info")],
     [
       keyMap.TOGGLE_ALL_ENGINES.keys,
       (e) => {
+        if (lineActive) return;
         enable(!allEnabled);
         e.preventDefault();
       },
@@ -171,14 +204,23 @@ function BoardAnalysis() {
 
   return (
     <>
-      <EvalListener />
+      {!lineActive && <EvalListener />}
       <Portal target="#left" style={{ height: "100%" }}>
-        <Board
-          practicing={practicing}
-          editingMode={editingMode}
-          boardRef={boardRef}
-          selectedPiece={selectedPiece}
-        />
+        {lineActive && training.session ? (
+          <LineTrainingBoard
+            session={training.session}
+            headers={headers}
+            boardRef={boardRef}
+            submit={(input) => training.send({ type: "move", input })}
+          />
+        ) : (
+          <Board
+            practicing={practicing}
+            editingMode={editingMode}
+            boardRef={boardRef}
+            selectedPiece={selectedPiece}
+          />
+        )}
       </Portal>
       <Portal target="#topRight" style={{ height: "100%" }}>
         <Paper
@@ -192,7 +234,9 @@ function BoardAnalysis() {
             w="100%"
             h="100%"
             value={currentTabSelected}
-            onChange={(v) => setCurrentTabSelected(v || "info")}
+            onChange={(v) => {
+              if (!lineActive) setCurrentTabSelected(v || "info");
+            }}
             keepMounted={false}
             activateTabWithKeyboard={false}
             style={{
@@ -216,22 +260,66 @@ function BoardAnalysis() {
                   {t("Board.Tabs.Practice")}
                 </Tabs.Tab>
               )}
-              <Tabs.Tab value="analysis" leftSection={<IconZoomCheck size="1rem" />}>
+              <Tabs.Tab
+                value="analysis"
+                disabled={lineActive}
+                leftSection={<IconZoomCheck size="1rem" />}
+              >
                 {t("Board.Tabs.Analysis")}
               </Tabs.Tab>
-              <Tabs.Tab value="database" leftSection={<IconDatabase size="1rem" />}>
+              <Tabs.Tab
+                value="database"
+                disabled={lineActive}
+                leftSection={<IconDatabase size="1rem" />}
+              >
                 {t("Board.Tabs.Database")}
               </Tabs.Tab>
-              <Tabs.Tab value="annotate" leftSection={<IconNotes size="1rem" />}>
+              <Tabs.Tab
+                value="annotate"
+                disabled={lineActive}
+                leftSection={<IconNotes size="1rem" />}
+              >
                 {t("Board.Tabs.Annotate")}
               </Tabs.Tab>
-              <Tabs.Tab value="info" leftSection={<IconInfoCircle size="1rem" />}>
+              <Tabs.Tab
+                value="info"
+                disabled={lineActive}
+                leftSection={<IconInfoCircle size="1rem" />}
+              >
                 {t("Board.Tabs.Info")}
               </Tabs.Tab>
             </Tabs.List>
             {isRepertoire && (
               <Tabs.Panel value="practice" flex={1} style={{ overflowY: "hidden" }}>
-                <PracticePanel />
+                <Stack h="100%" gap={0}>
+                  <SegmentedControl
+                    size="xs"
+                    styles={{ label: { whiteSpace: "normal" } }}
+                    value={training.mode}
+                    disabled={lineActive || practiceState.phase !== "idle"}
+                    data={[
+                      { value: "position", label: "Position Training" },
+                      { value: "line", label: "Line Training" },
+                    ]}
+                    onChange={(value) => {
+                      if (value === "line") training.selectLine();
+                      else training.setMode("position");
+                    }}
+                  />
+                  {training.mode === "line" ? (
+                    <ScrollArea flex={1} mih={0} type="auto">
+                      <LineTrainingPanel
+                        training={training}
+                        position={position}
+                        canStart={!editingMode}
+                      />
+                    </ScrollArea>
+                  ) : (
+                    <div style={{ flex: 1, minHeight: 0, overflow: "hidden" }}>
+                      <PracticePanel />
+                    </div>
+                  )}
+                </Stack>
               </Tabs.Panel>
             )}
             <Tabs.Panel value="info" flex={1} style={{ overflowY: "hidden" }}>
@@ -250,7 +338,14 @@ function BoardAnalysis() {
         </Paper>
       </Portal>
       <Portal target="#bottomRight" style={{ height: "100%" }}>
-        {editingMode ? (
+        {lineActive && training.session ? (
+          <ScrollArea h="100%" p="sm">
+            <Text size="sm" fw={600}>
+              Played variation
+            </Text>
+            <Text size="sm">{variation(training.session.line.moves) || "No moves played yet"}</Text>
+          </ScrollArea>
+        ) : editingMode ? (
           <EditingCard
             boardRef={boardRef}
             setEditingMode={toggleEditingMode}
@@ -260,17 +355,21 @@ function BoardAnalysis() {
         ) : (
           <Stack h="100%" gap="xs">
             <DetachedEval />
-            <GameNotation
-              topBar
-              controls={
-                <BoardControls
-                  editingMode={editingMode}
-                  toggleEditingMode={toggleEditingMode}
-                  dirty={dirty}
-                  saveFile={userSaveFile}
-                />
-              }
-            />
+            <TrainFromHereContext.Provider
+              value={isRepertoire && practiceState.phase === "idle" ? trainFromHere : null}
+            >
+              <GameNotation
+                topBar
+                controls={
+                  <BoardControls
+                    editingMode={editingMode}
+                    toggleEditingMode={toggleEditingMode}
+                    dirty={dirty}
+                    saveFile={userSaveFile}
+                  />
+                }
+              />
+            </TrainFromHereContext.Provider>
             <MoveControls />
           </Stack>
         )}

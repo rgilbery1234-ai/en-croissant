@@ -15,6 +15,7 @@ import { useTranslation } from "react-i18next";
 import { useStore } from "zustand";
 import { useStoreWithEqualityFn } from "zustand/traditional";
 import Comment from "@/components/common/Comment";
+import { TrainFromHereContext } from "@/features/lineTraining/useLineTraining";
 import { currentTabAtom } from "@/state/atoms";
 import type { Annotation } from "@/utils/annotation";
 import { hasMorePriority, stripClock } from "@/utils/chess";
@@ -82,6 +83,7 @@ function CompleteMoveCell({
   scoreText?: string;
 }) {
   const store = useContext(TreeStateContext)!;
+  const trainFromHere = useContext(TrainFromHereContext);
   const isStart = useStore(store, (s) => equal(movePath, s.headers.start));
 
   const isCurrentVariation = useStore(store, (s) => equal(s.position, movePath));
@@ -149,6 +151,9 @@ function CompleteMoveCell({
 
             <Portal>
               <Menu.Dropdown>
+                {trainFromHere && (
+                  <Menu.Item onClick={() => trainFromHere(movePath)}>Train from here</Menu.Item>
+                )}
                 {tabFile?.metadata.type === "repertoire" && (
                   <Menu.Item
                     leftSection={<IconFlag size="0.875rem" />}

@@ -79,6 +79,8 @@ interface ChessboardProps {
   practicing?: boolean;
   selectedPiece?: Piece | null;
   onMove?: (uci: string) => void;
+  trainingMove?: (uci: string) => void;
+  hideTrainingAnswers?: boolean;
   cgRef?: React.Ref<ChessgroundRef>;
   enablePremoves?: boolean;
 }
@@ -94,6 +96,8 @@ function Board({
   practicing,
   selectedPiece,
   onMove,
+  trainingMove,
+  hideTrainingAnswers,
   cgRef,
   enablePremoves = false,
 }: ChessboardProps) {
@@ -158,7 +162,7 @@ function Board({
     });
 
   const keyMap = useAtomValue(keyMapAtom);
-  useHotkeys(keyMap.SWAP_ORIENTATION.keys, () => toggleOrientation());
+  useHotkeys(keyMap.SWAP_ORIENTATION.keys, () => !trainingMove && toggleOrientation());
   const currentTab = useAtomValue(currentTabAtom);
   const tabFile = getTabFile(currentTab);
   const [evalOpen, setEvalOpen] = useAtom(currentEvalOpenAtom);
@@ -176,6 +180,11 @@ function Board({
 
   async function makeMove(move: NormalMove) {
     if (!pos) return;
+    if (trainingMove) {
+      setPendingMove(null);
+      trainingMove(makeUci(move));
+      return;
+    }
     const san = makeSan(pos, move);
     if (practicing) {
       const c = deck.positions.find((c) => c.fen === currentNode.fen);
@@ -237,7 +246,7 @@ function Board({
   }
 
   let shapes: DrawShape[] = [];
-  if (showArrows && evalOpen && arrows.size > 0 && pos) {
+  if (!trainingMove && showArrows && evalOpen && arrows.size > 0 && pos) {
     const entries = Array.from(arrows.entries()).sort((a, b) => a[0] - b[0]);
     for (const [i, moves] of entries) {
       if (i < 4) {
@@ -362,7 +371,7 @@ function Board({
     [editingMode, currentNode, setFen],
   );
 
-  useHotkeys(keyMap.TOGGLE_EVAL_BAR.keys, () => setEvalOpen((e) => !e));
+  useHotkeys(keyMap.TOGGLE_EVAL_BAR.keys, () => !trainingMove && setEvalOpen((e) => !e));
 
   const square = match(currentNode)
     .with({ san: "O-O" }, ({ halfMoves }) => parseSquare(halfMoves % 2 === 1 ? "g1" : "g8"))
@@ -447,13 +456,13 @@ function Board({
                 width: 25,
               }}
             >
-              {!evalOpen && (
+              {!hideTrainingAnswers && !evalOpen && (
                 <Center h="100%" w="100%">
                   <ActionIcon
                     size="1rem"
-                    onClick={() => setEvalOpen(true)}
+                    onClick={() => !trainingMove && setEvalOpen(true)}
                     onContextMenu={(e) => {
-                      setEvalOpen(true);
+                      if (!trainingMove) setEvalOpen(true);
                       e.preventDefault();
                     }}
                   >
@@ -461,7 +470,9 @@ function Board({
                   </ActionIcon>
                 </Center>
               )}
-              {evalOpen && <EvalBar score={currentNode.score || null} orientation={orientation} />}
+              {!hideTrainingAnswers && evalOpen && (
+                <EvalBar score={currentNode.score || null} orientation={orientation} />
+              )}
             </Box>
             <Box
               style={
@@ -478,7 +489,7 @@ function Board({
                 eraseDrawablesOnClick && clearShapes();
               }}
               onWheel={(e) => {
-                if (enableBoardScroll) {
+                if (enableBoardScroll && !trainingMove) {
                   if (e.deltaY > 0) {
                     goToNext();
                   } else {
@@ -616,7 +627,7 @@ function Board({
               </Text>
             )}
 
-            {moveInput && <MoveInput currentNode={currentNode} />}
+            {moveInput && !trainingMove && <MoveInput currentNode={currentNode} />}
 
             <ShowMaterial fen={currentNode.fen} color={orientation} mode={materialDisplay} />
             {hasClock && (
