@@ -26,6 +26,7 @@ function keyOf(position: NonNullable<ReturnType<typeof positionFromFen>[0]>) {
 export function indexChapters(chapters: readonly Chapter[], color: Color, from?: string) {
     const positions = new Map<string, Position>();
     const matching: SourceNode[] = [];
+    const seenPaths = from ? new Set<string>() : undefined;
     for (const chapter of chapters) {
         if (chapter.tree.headers.orientation && chapter.tree.headers.orientation !== color)
             continue;
@@ -58,15 +59,11 @@ export function indexChapters(chapters: readonly Chapter[], color: Color, from?:
             record = { fen: node.fen, turn: position.turn, sources: [], moves: new Map() };
             positions.set(key, record);
         }
-        if (
-            from &&
-            record.sources.some(
-                (item) =>
-                    item.chapter === source.chapter &&
-                    item.path.join(",") === source.path.join(","),
-            )
-        )
-            return;
+        if (seenPaths) {
+            const pathKey = `${source.chapter}:${source.path.join(",")}`;
+            if (seenPaths.has(pathKey)) return;
+            seenPaths.add(pathKey);
+        }
         record.sources.push(source);
         node.children.forEach((child, i) => {
             if (!child.move || !child.san || !position.isLegal(child.move)) return;

@@ -31,7 +31,7 @@ import { TrainFromHereContext, useLineTraining } from "@/features/lineTraining/u
 import ScopeControls from "@/features/unifiedRepertoire/ScopeControls";
 import ScopeCoverage from "@/features/unifiedRepertoire/ScopeCoverage";
 import ScopedBoard from "@/features/unifiedRepertoire/ScopedBoard";
-import { combinePrefixes, positionKey } from "@/features/unifiedRepertoire";
+import { combinePrefixes, indexChapters, positionKey } from "@/features/unifiedRepertoire";
 import {
   ScopedPositionControls,
   useScopedPosition,
@@ -175,15 +175,17 @@ function BoardAnalysis() {
     const selectedKey = positionKey(getNodeAtPath(root, path).fen);
     const fromPosition = selection.scope === "position";
     const sources = fromPosition
-      ? selection.index?.matching.map((source) => source.node)
-      : selection.eligible
-          ?.map(({ tree }) => tree.root)
-          .filter((node) => positionKey(node.fen) === selectedKey);
-    const node = combinePrefixes(sources ?? []);
+      ? selectedKey === positionKey(fen)
+        ? selection.index?.matching
+        : selectedKey
+          ? indexChapters(selection.eligible ?? [], selection.color, selectedKey).matching
+          : undefined
+      : selectedKey
+        ? selection.index?.positions.get(selectedKey)?.sources
+        : undefined;
+    const node = combinePrefixes(sources?.map((source) => source.node) ?? []);
     if (!node) {
-      training.setScopeError(
-        "No eligible chapter starts at this position. Choose All lines from current position to match intermediate positions.",
-      );
+      training.setScopeError("No eligible chapter contains this position in the chosen scope.");
       return;
     }
     training.start(path, {
