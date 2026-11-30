@@ -1,0 +1,94 @@
+name: Chessora isolated updater test
+on:
+  pull_request:
+    branches: [chessora/v0.15.1-base]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: chessora-updater-test-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  bootstrap:
+    if: >-
+      github.repository == 'rgilbery1234-ai/en-croissant' &&
+      ((github.event.pull_request.head.repo.full_name == github.repository &&
+        github.head_ref == 'integration/consolidated') ||
+       github.ref == 'refs/heads/integration/consolidated')
+    runs-on: windows-2022
+    timeout-minutes: 90
+    env:
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: "false"
+      VITE_CHESSORA_UPDATE_CHANNEL: test
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.32.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: ./src-tauri -> target
+          cache-on-failure: true
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint:ci
+      - run: pnpm test
+      - run: node scripts/check-release-features.mjs --test-build
+      - name: Build bootstrap and sign the isolated test update
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $key = Join-Path $env:RUNNER_TEMP "chessora-updater-test.key"
+          $password = [guid]::NewGuid().ToString('N') + [guid]::NewGuid().ToString('N')
+          try {
+            pnpm tauri signer generate --ci -w $key -p $password *> $null
+            $env:CHESSORA_UPDATER_PUBLIC_KEY = (Get-Content "$key.pub" -Raw).Trim()
+            New-Item -ItemType Directory -Path "update-kit/bootstrap","update-kit/feed"
+            Copy-Item "$key.pub" update-kit/test-public-key.txt
+            Copy-Item LICENSE, docs/RELEASING.md, docs/BASELINE.md, docs/INTEGRATION.md, config/release-features.json update-kit
+            Copy-Item scripts/serve-update-test.mjs update-kit/feed
+            git archive --format=zip --output=update-kit/Chessora-bootstrap-source.zip HEAD
+            git rev-parse HEAD | Set-Content update-kit/SOURCE-COMMIT.txt
+            node scripts/updater-release.mjs configure test bootstrap
+            pnpm tauri build --target x86_64-pc-windows-msvc --bundles nsis --config .chessora-updater-config.json -- --locked
+            $dir = "src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis"
+            Copy-Item "$dir/Chessora_0.15.2_x64-setup.exe" update-kit/bootstrap
+            node scripts/updater-release.mjs set-test-version 0.15.3
+            $env:TAURI_SIGNING_PRIVATE_KEY = (Get-Content $key -Raw).Trim()
+            $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = $password
+            node scripts/updater-release.mjs configure test signed
+            pnpm tauri build --target x86_64-pc-windows-msvc --bundles nsis --config .chessora-updater-config.json -- --locked
+            $candidate = "$dir/Chessora_0.15.3_x64-setup.exe"
+            'Chessora integration preview. See INTEGRATION.md for included and pending features.' | Set-Content "$env:RUNNER_TEMP/chessora-test-notes.txt"
+            node scripts/updater-release.mjs manifest test chessora-v0.15.3 $candidate "$env:RUNNER_TEMP/chessora-test-notes.txt" update-kit/feed/latest.json
+            Copy-Item $candidate, "$candidate.sig" update-kit/feed
+            git add package.json src-tauri/Cargo.toml src-tauri/Cargo.lock src-tauri/tauri.conf.json
+            $tree = git write-tree
+            git archive --format=zip --output=update-kit/Chessora-test-update-source.zip $tree
+            Get-ChildItem update-kit -Recurse -Filter '*setup.exe' | ForEach-Object {
+              $relative = [IO.Path]::GetRelativePath((Resolve-Path update-kit), $_.FullName)
+              "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash)  $relative"
+            } | Set-Content update-kit/SHA256SUMS.txt
+          } finally {
+            Remove-Item $key, "$key.pub" -Force -ErrorAction SilentlyContinue
+            Remove-Item Env:TAURI_SIGNING_PRIVATE_KEY, Env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD -ErrorAction SilentlyContinue
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Chessora-integration-preview-windows-x64
+          path: update-kit/
+          if-no-files-found: error
+      - name: Exercise the installed Tauri updater on Windows
+        run: node scripts/test-updater-windows.mjs update-kit

@@ -25,19 +25,21 @@
         "dialog:default",
         "os:default",
         "cli:default",
+        "updater:default",
         "process:default",
         "log:default",
         "fs:default",
-        "fs:write-all",
         "window-state:default",
-        {
-            "identifier": "fs:scope-appdata-recursive",
-            "allow": [
-                {
-                    "path": "**"
-                }
-            ]
-        },
+        { "identifier": "fs:allow-exists", "allow": [{ "path": "**" }] },
+        { "identifier": "fs:allow-read-dir", "allow": [{ "path": "**" }] },
+        { "identifier": "fs:allow-read-text-file", "allow": [{ "path": "**" }] },
+        { "identifier": "fs:allow-mkdir", "allow": [{ "path": "**" }] },
+        { "identifier": "fs:allow-copy-file", "allow": [{ "path": "**" }] },
+        { "identifier": "fs:allow-remove", "allow": [{ "path": "**" }] },
+        { "identifier": "fs:allow-rename", "allow": [{ "path": "**" }] },
+        { "identifier": "fs:allow-write-file", "allow": [{ "path": "**" }] },
+        { "identifier": "fs:allow-write-text-file", "allow": [{ "path": "**" }] },
+        { "identifier": "fs:allow-stat", "allow": [{ "path": "**/*.[pP][gG][nN]" }] },
         {
             "identifier": "http:default",
             "allow": [

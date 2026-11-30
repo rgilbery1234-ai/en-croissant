@@ -1,3 +1,4 @@
+pub mod install;
 mod encoding;
 mod models;
 mod ops;
@@ -521,14 +522,13 @@ pub async fn convert_pgn(
 
     if !db_exists {
         db.batch_execute(CREATE_TABLES_SQL)?;
-        db.batch_execute(
-            format!(
-                "INSERT INTO Info (Name, Value) VALUES (\"Version\", \"{DATABASE_VERSION}\");
-                INSERT INTO Info (Name, Value) VALUES (\"Title\", \"{title}\");
-                INSERT INTO Info (Name, Value) VALUES (\"Description\", \"{description}\");"
-            )
-            .as_str(),
-        )?;
+        diesel::insert_into(info::table)
+            .values([
+                (info::name.eq("Version"), info::value.eq(Some(DATABASE_VERSION.to_string()))),
+                (info::name.eq("Title"), info::value.eq(Some(title.clone()))),
+                (info::name.eq("Description"), info::value.eq(Some(description.clone()))),
+            ])
+            .execute(db)?;
     }
 
     // start counting time
@@ -724,6 +724,7 @@ pub async fn get_db_info(
     state: tauri::State<'_, AppState>,
 ) -> Result<DatabaseInfo, Error> {
     info!("get_db_info {:?}", file);
+    install::check_header(&file)?;
 
     let path = file;
 
