@@ -91,6 +91,7 @@ jobs:
           Copy-Item $installer, "$installer.sig", LICENSE, docs/RELEASING.md stable-release
           git archive --format=zip --output=stable-release/Chessora-source.zip HEAD
           git rev-parse HEAD | Set-Content stable-release/SOURCE-COMMIT.txt
+          $env:CHESSORA_UPDATER_PUBLIC_KEY | Set-Content stable-release/UPDATER-PUBLIC-KEY.txt
           Copy-Item "$env:RUNNER_TEMP/chessora-release-notes.txt" stable-release/RELEASE-NOTES.md
           node scripts/updater-release.mjs manifest stable $env:CHESSORA_TAG "stable-release/$name" stable-release/RELEASE-NOTES.md stable-release/latest.json
           Get-ChildItem stable-release -File | ForEach-Object {

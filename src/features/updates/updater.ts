@@ -4,6 +4,7 @@ import { check, type Update } from "@tauri-apps/plugin-updater";
 import { atom, getDefaultStore } from "jotai";
 import { atomWithStorage } from "jotai/utils";
 import { databaseConversionStateAtom, tabsAtom } from "@/state/atoms";
+import { flushFileStorageWrites } from "@/state/utils";
 import { flushSessionStorage } from "@/state/store/debouncedStorage";
 import { allowedUpdate, type Channel } from "./policy";
 
@@ -67,7 +68,11 @@ export function checkOnStartup() {
 }
 
 export async function checkForUpdate(manual = true) {
-    if (!channel || busy) return;
+    if (!channel) return;
+    if (busy) {
+        if (manual) patch({ open: true });
+        return;
+    }
     if (active) {
         if (manual) patch({ open: true });
         return;
@@ -91,23 +96,24 @@ export async function checkForUpdate(manual = true) {
             throw new Error("The update does not belong to this Chessora channel.");
         }
         const prefs = store.get(updatePreferencesAtom);
-        if (!manual && active.version === prefs.skipped) {
+        const requested = manual || store.get(updateStateAtom).open;
+        if (!requested && `${channel}:${active.version}` === prefs.skipped) {
             await releaseUpdate();
             return;
         }
-        if (!manual && !prefs.notify && !prefs.download) {
+        if (!requested && !prefs.notify && !prefs.download) {
             await releaseUpdate();
             return;
         }
         patch({
-            open: manual || prefs.notify,
+            open: requested || prefs.notify,
             status: "available",
             version: active.version,
             date: active.date,
             notes: active.body,
             total: platform?.size,
         });
-        autoDownload = !manual && prefs.download;
+        autoDownload = !requested && prefs.download;
     } catch {
         await releaseUpdate();
         patch({
@@ -176,6 +182,7 @@ export async function installUpdate() {
             }))
         )
             return;
+        await flushFileStorageWrites();
         if (!safeToRestart()) {
             patch({
                 message:
@@ -205,7 +212,7 @@ export async function skipUpdate() {
     if (busy || !active) return;
     busy = true;
     try {
-        const version = active.version;
+        const version = `${channel}:${active.version}`;
         store.set(updatePreferencesAtom, (previous) => ({ ...previous, skipped: version }));
         patch({ open: false });
         await releaseUpdate();
