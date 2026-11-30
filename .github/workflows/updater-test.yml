@@ -13,8 +13,8 @@ jobs:
     if: >-
       github.repository == 'rgilbery1234-ai/en-croissant' &&
       ((github.event.pull_request.head.repo.full_name == github.repository &&
-        github.head_ref == 'feature/automatic-updater') ||
-       github.ref == 'refs/heads/feature/automatic-updater')
+        github.head_ref == 'integration/consolidated') ||
+       github.ref == 'refs/heads/integration/consolidated')
     runs-on: windows-2022
     timeout-minutes: 90
     env:
@@ -26,6 +26,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: pnpm/action-setup@v4
         with:
@@ -43,6 +44,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint:ci
       - run: pnpm test
+      - run: node scripts/check-release-features.mjs --test-build
       - name: Build bootstrap and sign the isolated test update
         shell: pwsh
         run: |
@@ -54,7 +56,7 @@ jobs:
             $env:CHESSORA_UPDATER_PUBLIC_KEY = (Get-Content "$key.pub" -Raw).Trim()
             New-Item -ItemType Directory -Path "update-kit/bootstrap","update-kit/feed"
             Copy-Item "$key.pub" update-kit/test-public-key.txt
-            Copy-Item LICENSE, docs/RELEASING.md, docs/BASELINE.md update-kit
+            Copy-Item LICENSE, docs/RELEASING.md, docs/BASELINE.md, docs/INTEGRATION.md, config/release-features.json update-kit
             Copy-Item scripts/serve-update-test.mjs update-kit/feed
             git archive --format=zip --output=update-kit/Chessora-bootstrap-source.zip HEAD
             git rev-parse HEAD | Set-Content update-kit/SOURCE-COMMIT.txt
@@ -68,7 +70,7 @@ jobs:
             node scripts/updater-release.mjs configure test signed
             pnpm tauri build --target x86_64-pc-windows-msvc --bundles nsis --config .chessora-updater-config.json -- --locked
             $candidate = "$dir/Chessora_0.15.3_x64-setup.exe"
-            'Isolated Chessora test update. No gameplay or data changes.' | Set-Content "$env:RUNNER_TEMP/chessora-test-notes.txt"
+            'Chessora integration preview. See INTEGRATION.md for included and pending features.' | Set-Content "$env:RUNNER_TEMP/chessora-test-notes.txt"
             node scripts/updater-release.mjs manifest test chessora-v0.15.3 $candidate "$env:RUNNER_TEMP/chessora-test-notes.txt" update-kit/feed/latest.json
             Copy-Item $candidate, "$candidate.sig" update-kit/feed
             git add package.json src-tauri/Cargo.toml src-tauri/Cargo.lock src-tauri/tauri.conf.json
@@ -84,7 +86,7 @@ jobs:
           }
       - uses: actions/upload-artifact@v4
         with:
-          name: Chessora-updater-isolated-test-kit-windows-x64
+          name: Chessora-integration-preview-windows-x64
           path: update-kit/
           if-no-files-found: error
       - name: Exercise the installed Tauri updater on Windows

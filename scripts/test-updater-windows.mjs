@@ -154,7 +154,7 @@ try {
 
   await serve("valid");
   const update = await check();
-  if (!update?.body?.includes("Isolated Chessora test update"))
+  if (!update?.body?.includes("Chessora integration preview"))
     throw new Error("Missing test release notes.");
   const bytesRid = await download(update.rid);
   socket.send(
