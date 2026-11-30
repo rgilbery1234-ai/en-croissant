@@ -36,7 +36,7 @@ fn validate_database(path: &Path) -> Result<(), Error> {
     if status != "ok" {
         return Err(invalid("The SQLite database is corrupt or incomplete."));
     }
-    for query in ["SELECT ID, Moves FROM Games LIMIT 1", "SELECT ID, Name FROM Players LIMIT 1",
+    for query in ["SELECT ID, EventID, SiteID, Date, UTCTime, Round, WhiteID, WhiteElo, BlackID, BlackElo, WhiteMaterial, BlackMaterial, Result, TimeControl, ECO, PlyCount, FEN, Moves, PawnHome FROM Games LIMIT 1", "SELECT ID, Name, Elo FROM Players LIMIT 1",
         "SELECT ID, Name FROM Events LIMIT 1", "SELECT ID, Name FROM Sites LIMIT 1",
         "SELECT Name, Value FROM Info LIMIT 1"] {
         conn.prepare(query).map_err(|_| invalid("SQLite file uses an incompatible database schema."))?;
@@ -69,11 +69,20 @@ fn unzip_payload(archive: &Path, dir: &Path) -> Result<PathBuf, Error> {
     Ok(output)
 }
 
+fn is_pgn_path(path: &Path) -> bool {
+    path.file_name().and_then(|name| name.to_str()).is_some_and(|name| {
+        let name = name.to_ascii_lowercase();
+        [".pgn", ".pgn.zst", ".pgn.bz2"].iter().any(|suffix| name.ends_with(suffix))
+    })
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn install_reference_database(
     id: String,
     source: String,
+    extra_sources: Option<Vec<String>>,
+    description: Option<String>,
     remote: bool,
     destination: PathBuf,
     title: String,
@@ -83,6 +92,11 @@ pub async fn install_reference_database(
     let result = async {
         if destination.exists() {
             return Err(invalid("A file with that name already exists. Choose a different name."));
+        }
+        let extra_sources = extra_sources.unwrap_or_default();
+        if !extra_sources.is_empty() && (remote || !is_pgn_path(Path::new(&source))
+            || extra_sources.iter().any(|source| !is_pgn_path(Path::new(source)))) {
+            return Err(invalid("Select only PGN files when importing more than one file."));
         }
         let parent = destination.parent().ok_or_else(|| invalid("Invalid database destination."))?;
         let temp = tempfile::Builder::new().prefix(".chessora-import-").tempdir_in(parent)?;
@@ -101,7 +115,7 @@ pub async fn install_reference_database(
             .ok_or_else(|| invalid("Unsupported database or archive format."))?;
         let mut input = temp.path().join(format!("download.{extension}"));
         if remote {
-            let response = reqwest::Client::new().get(&source).send().await?.error_for_status()?;
+            let response = reqwest::Client::builder().https_only(true).build()?.get(&source).send().await?.error_for_status()?;
             if response.url().scheme() != "https" { return Err(invalid("Database download redirected away from HTTPS.")); }
             let expected = response.content_length();
             if expected.is_some_and(|size| size > LIMIT) { return Err(invalid("The download exceeds the 4 GiB limit.")); }
@@ -127,14 +141,24 @@ pub async fn install_reference_database(
                 return Err(invalid("The database download was incomplete."));
             }
         } else {
+            let original = Path::new(&source);
+            if original.metadata()?.len() > LIMIT { return Err(invalid("The file exceeds the 4 GiB limit.")); }
+            if matches!(extension, "db3" | "sqlite" | "sqlite3") {
+                let wal = std::ffi::OsString::from(format!("{source}-wal"));
+                if fs::metadata(wal).is_ok_and(|metadata| metadata.len() > 0) {
+                    return Err(invalid("Close the source database and retry to include its latest changes."));
+                }
+            }
             tokio::fs::copy(&source, &input).await?;
         }
         if extension == "zip" {
             input = unzip_payload(&input, temp.path())?;
         }
-        if input.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.contains(".pgn")) {
+        if is_pgn_path(&input) {
             let output = temp.path().join("converted.db3");
-            let converted = convert_pgn(vec![input], output.clone(), None, app.clone(), title, None, state.clone()).await;
+            let mut paths = vec![input];
+            paths.extend(extra_sources.into_iter().map(PathBuf::from));
+            let converted = convert_pgn(paths, output.clone(), None, app.clone(), title, description, state.clone()).await;
             // Release SQLite handles before publishing the file on Windows.
             state.connection_pool.remove(output.to_string_lossy().as_ref());
             converted?;
