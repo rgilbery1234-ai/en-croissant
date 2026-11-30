@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -35,13 +35,13 @@ function connect(url) {
 }
 
 let nextId = 0;
-function evaluate(socket, expression) {
+function evaluate(socket, expression, timeout = 15000) {
   return new Promise((resolve, reject) => {
     const id = ++nextId;
     const timer = setTimeout(() => {
       socket.removeEventListener("message", listener);
       reject(new Error("WebView command did not finish."));
-    }, 15000);
+    }, timeout);
     function listener(event) {
       const data = JSON.parse(event.data);
       if (data.id !== id) return;
@@ -64,10 +64,11 @@ function evaluate(socket, expression) {
   });
 }
 
-const invoke = (socket, command, args) =>
+const invoke = (socket, command, args, timeout) =>
   evaluate(
     socket,
     `window.__TAURI_INTERNALS__.invoke(${JSON.stringify(command)},${JSON.stringify(args)})`,
+    timeout,
   );
 
 let feed;
@@ -103,6 +104,42 @@ try {
   );
   if (!offline) throw new Error("Expected the offline endpoint check to fail.");
   console.log("Bootstrap launches with the feed offline.");
+  const referenceDir = join(process.env.APPDATA, identity, "integration-db");
+  mkdirSync(referenceDir, { recursive: true });
+  const database = join(referenceDir, "World Championship 2024.db3");
+  const importSource = (source, destination) =>
+    invoke(socket, "install_reference_database", {
+      id: "integration-db",
+      source,
+      remote: true,
+      destination,
+      title: "World Championship 2024",
+    });
+  const incompatible = join(referenceDir, "MillionBase.db3");
+  const rejected = await importSource(
+    "https://db.encroissant.org/MillionBase.duckdb",
+    incompatible,
+  ).then(
+    () => false,
+    (error) => String(error).includes("DuckDB"),
+  );
+  if (!rejected || existsSync(incompatible))
+    throw new Error("Incompatible database was not rejected safely.");
+  await importSource("https://www.pgnmentor.com/events/WorldChamp2024.pgn", database);
+  const info = await invoke(socket, "get_db_info", { file: database });
+  if (info.game_count !== 14 || info.storage_size <= 0)
+    throw new Error("Unexpected converted database metadata.");
+  const search = await invoke(socket, "search_position", {
+    file: database,
+    tabId: "integration-db-search",
+    query: {
+      position: { fen: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", type_: "exact" },
+    },
+  });
+  if (!search[0]?.length) throw new Error("Converted database returned no opening statistics.");
+  console.log(
+    "Downloaded and converted the live 14-game catalogue PGN, opened SQLite and retrieved opening statistics.",
+  );
 
   async function serve(mode) {
     feed = spawn(process.execPath, [join(kit, "feed", "serve-update-test.mjs"), mode], {

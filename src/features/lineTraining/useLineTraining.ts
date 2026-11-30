@@ -34,6 +34,7 @@ export function useLineTraining(
     const [history, setHistory] = useAtom(historyAtom);
     const [session, setSession] = useState<Session | null>(null);
     const [selectedPath, setSelectedPath] = useState<number[] | null>(null);
+    const [scopeError, setScopeError] = useState<string>();
     const [error, setError] = useState<"empty" | "changed" | null>(null);
     const recorded = useRef(0);
     const latestSession = useRef<Session | null>(null);
@@ -52,9 +53,13 @@ export function useLineTraining(
         setMode("line");
     }, [defaultColor, setPreferences]);
 
-    function start(path: number[]) {
-        const node = nodeAt(root, path);
-        const startKey = JSON.stringify([path, node?.fen, config.color]);
+    function start(
+        path: number[],
+        scoped?: { node: TreeNode; key: string; color: Preferences["color"] },
+    ) {
+        const node = scoped?.node ?? nodeAt(root, path);
+        const settings = scoped ? { ...config, color: scoped.color } : config;
+        const startKey = JSON.stringify([scoped?.key ?? path, node?.fen, settings.color]);
         const last = history.findLast(
             (entry) =>
                 entry.repertoire === repertoire &&
@@ -66,11 +71,12 @@ export function useLineTraining(
             startSession(
                 node,
                 startKey,
-                config,
+                settings,
                 last?.result.moves.map((move) => move.uci) ?? [],
                 Date.now(),
                 Math.random(),
             );
+        setScopeError(undefined);
         setError(next ? null : "empty");
         if (next) {
             activeSource.current = { root, repertoire };
@@ -160,6 +166,8 @@ export function useLineTraining(
         active: active && inPractice && sourceMatches,
         error,
         sourceMatches,
+        scopeError,
+        setScopeError,
         start,
         send,
         newSession: () => {

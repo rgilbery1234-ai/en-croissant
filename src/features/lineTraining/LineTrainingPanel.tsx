@@ -49,6 +49,7 @@ export default function LineTrainingPanel({
 
   return (
     <Stack p="xs" gap="xs">
+      {training.scopeError && <Alert color="orange">{training.scopeError}</Alert>}
       {error && (
         <Alert color="orange">
           {error === "empty"
