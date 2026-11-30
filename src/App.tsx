@@ -154,21 +154,25 @@ function useAppStartup() {
       const detach = await attachConsole();
       info("React app started successfully");
 
-      checkForUpdates();
+      if (import.meta.env.VITE_CHESSORA_WORKSPACE_TEST !== "1") {
+        checkForUpdates();
+      }
 
       const store = getDefaultStore();
       const telemetryEnabled = store.get(telemetryEnabledAtom);
 
-      posthog.init("phc_kgEBtifs0EgWlrl4ROYEbnsQ1b7BS2W5BKLNyXe7f8z", {
-        api_host: "https://app.posthog.com",
-        autocapture: false,
-        capture_pageview: false,
-        capture_pageleave: false,
-        disable_session_recording: true,
-      });
+      if (import.meta.env.VITE_CHESSORA_WORKSPACE_TEST !== "1") {
+        posthog.init("phc_kgEBtifs0EgWlrl4ROYEbnsQ1b7BS2W5BKLNyXe7f8z", {
+          api_host: "https://app.posthog.com",
+          autocapture: false,
+          capture_pageview: false,
+          capture_pageleave: false,
+          disable_session_recording: true,
+        });
 
-      if (telemetryEnabled) {
-        posthog.capture("app_started", { version: await getVersion() });
+        if (telemetryEnabled) {
+          posthog.capture("app_started", { version: await getVersion() });
+        }
       }
       const unlistenFile = await listen<string>("open-cli-file", ({ payload }) => {
         void openCommandLineFile(payload, setTabs, setActiveTab, navigateToBoard);

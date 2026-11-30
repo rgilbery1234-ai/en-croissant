@@ -1,0 +1,29 @@
+.tools {
+  container-type: inline-size;
+}
+
+.tabsList {
+  flex-shrink: 0;
+}
+
+.tab {
+  justify-content: center;
+  gap: 0.3rem;
+}
+
+.panel {
+  min-height: 0;
+  min-width: 0;
+  overflow: auto;
+}
+
+@container (max-width: 500px) {
+  .tab {
+    padding: 0.5rem;
+    font-size: var(--mantine-font-size-xs);
+  }
+
+  .tab > :global(.mantine-Tabs-tabSection) {
+    display: none;
+  }
+}

@@ -305,12 +305,11 @@ function PracticePanel() {
     <>
       <Tabs
         h="100%"
-        orientation="vertical"
-        placement="right"
         value={tab}
         onChange={(v) => setTab(v!)}
         style={{
           display: "flex",
+          flexDirection: "column",
         }}
       >
         <Tabs.List>
@@ -318,7 +317,7 @@ function PracticePanel() {
           <Tabs.Tab value="build">{t("Board.Practice.Build")}</Tabs.Tab>
         </Tabs.List>
 
-        <Tabs.Panel value="train" style={{ overflow: "hidden" }}>
+        <Tabs.Panel value="train" flex={1} mih={0} style={{ overflow: "auto" }}>
           <Stack p="sm" gap="md">
             {stats.total === 0 && (
               <Alert icon={<IconInfoCircle />}>
@@ -624,7 +623,7 @@ function PracticePanel() {
           </Stack>
         </Tabs.Panel>
 
-        <Tabs.Panel value="build" style={{ overflow: "hidden" }}>
+        <Tabs.Panel value="build" flex={1} mih={0} style={{ overflow: "auto" }}>
           <RepertoireInfo />
         </Tabs.Panel>
       </Tabs>

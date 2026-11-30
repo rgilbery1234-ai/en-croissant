@@ -306,8 +306,10 @@ fn main() {
             app.handle().plugin(tauri_plugin_cli::init())?;
 
             #[cfg(desktop)]
-            app.handle()
-                .plugin(tauri_plugin_updater::Builder::new().build())?;
+            if app.config().plugins.0.contains_key("updater") {
+                app.handle()
+                    .plugin(tauri_plugin_updater::Builder::new().build())?;
+            }
 
             log::info!("Finished rust initialization");
 

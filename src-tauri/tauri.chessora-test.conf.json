@@ -1,0 +1,30 @@
+{
+  "productName": "Chessora Workspace Test",
+  "mainBinaryName": "chessora-workspace-test",
+  "identifier": "io.github.rgilbery1234.chessora.workspace-test",
+  "app": {
+    "windows": [
+      {
+        "title": "Chessora Workspace Test",
+        "visible": false,
+        "decorations": true
+      }
+    ]
+  },
+  "bundle": {
+    "targets": ["nsis"],
+    "createUpdaterArtifacts": false,
+    "resources": {
+      "resources/vision/": null,
+      "resources/vision/LICENSE-ChessQ": "vision/LICENSE-ChessQ",
+      "resources/vision/LICENSE-DINOv2": "vision/LICENSE-DINOv2",
+      "resources/vision/NOTICE-ChessQ": "vision/NOTICE-ChessQ",
+      "../LICENSE": "LICENSE"
+    },
+    "windows": { "nsis": { "installMode": "currentUser" } }
+  },
+  "plugins": {
+    "updater": null,
+    "deep-link": null
+  }
+}
