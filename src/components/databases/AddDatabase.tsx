@@ -18,6 +18,9 @@ import {
 import { useForm } from "@mantine/form";
 import { IconAlertCircle } from "@tabler/icons-react";
 import { basename, resolve } from "@tauri-apps/api/path";
+import { exists } from "@tauri-apps/plugin-fs";
+import { notifications } from "@mantine/notifications";
+import { useProgress } from "@/hooks/useProgress";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useAtom, useSetAtom } from "jotai";
 import { type Dispatch, type SetStateAction, useState } from "react";
@@ -29,7 +32,6 @@ import { getDatabases, type SuccessDatabaseInfo, useDefaultDatabases } from "@/u
 import { capitalize, formatBytes, formatNumber } from "@/utils/format";
 import { unwrap } from "@/utils/unwrap";
 import FileInput from "../common/FileInput";
-import ProgressButton from "../common/ProgressButton";
 
 interface AddDatabaseFormValues {
   title: string;
@@ -61,8 +63,22 @@ function AddDatabase({
 
   async function convertDB(paths: string[], title: string, description?: string) {
     if (paths.length === 0) return;
-    setLoading(true);
+    if (!validDatabaseName(title)) {
+      notifications.show({
+        color: "red",
+        message: "Enter a database name without path separators or reserved characters.",
+      });
+      return false;
+    }
     const dbPath = await resolve(databaseDir, `${title}.db3`);
+    if (await exists(dbPath)) {
+      notifications.show({
+        color: "red",
+        message: "A file with that name already exists. Choose a new name.",
+      });
+      return false;
+    }
+    setLoading(true);
     const sourceFileName = await basename(paths[0]);
     setConversionState((prev) => ({
       ...prev,
@@ -72,8 +88,22 @@ function AddDatabase({
       sourceFileName,
     }));
     try {
-      unwrap(await commands.convertPgn(paths, dbPath, null, title, description ?? null));
+      unwrap(
+        await commands.installReferenceDatabase(
+          "local-db-import",
+          paths[0],
+          paths.slice(1),
+          description ?? null,
+          false,
+          dbPath,
+          title,
+        ),
+      );
       await setDatabases(await getDatabases());
+      return true;
+    } catch (error) {
+      notifications.show({ color: "red", title: "Database import failed", message: String(error) });
+      return false;
     } finally {
       setLoading(false);
       setConversionState((prev) => ({
@@ -151,8 +181,7 @@ function AddDatabase({
           <form
             onSubmit={form.onSubmit(async (values) => {
               if (disableLocalConversion) return;
-              await convertDB(values.files, values.title, values.description);
-              setOpened(false);
+              if (await convertDB(values.files, values.title, values.description)) setOpened(false);
             })}
           >
             <TextInput label={t("Common.Name")} withAsterisk {...form.getInputProps("title")} />
@@ -168,7 +197,7 @@ function AddDatabase({
                   filters: [
                     {
                       name: "PGN file",
-                      extensions: ["pgn", "pgn.zst"],
+                      extensions: ["pgn", "zst", "bz2", "zip", "db3", "sqlite", "sqlite3"],
                     },
                   ],
                 });
@@ -209,6 +238,15 @@ function AddDatabase({
   );
 }
 
+function validDatabaseName(title: string) {
+  return (
+    Boolean(title.trim()) &&
+    !/[\\/:*?"<>|]/.test(title) &&
+    !/[. ]$/.test(title) &&
+    !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(title)
+  );
+}
+
 function DatabaseCard({
   setDatabases,
   database,
@@ -222,14 +260,33 @@ function DatabaseCard({
 }) {
   const { t } = useTranslation();
   const [databaseDir] = useAtom(storedDatabasesDirAtom);
+  const [operation, setOperation] = useAtom(databaseConversionStateAtom);
 
   const [inProgress, setInProgress] = useState<boolean>(false);
+  const [failure, setFailure] = useState<string>();
+  const progressId = `db_${databaseId}`;
+  const { clear, progress } = useProgress(progressId);
+  const incompatible = database.downloadLink?.split(/[?#]/)[0].toLowerCase().endsWith(".duckdb");
 
-  async function downloadDatabase(id: number, url: string, name: string) {
+  async function downloadDatabase(url: string, name: string) {
+    if (!validDatabaseName(name) || operation.inProgress) return;
+    setOperation((previous) => ({ ...previous, inProgress: true, targetDatabaseTitle: name }));
     setInProgress(true);
-    const path = await resolve(databaseDir, `${name}.db3`);
-    await commands.downloadFile(`db_${id}`, url, path, null, null, null);
-    await setDatabases(await getDatabases());
+    setFailure(undefined);
+    clear();
+    try {
+      const path = await resolve(databaseDir, `${name}.db3`);
+      unwrap(
+        await commands.installReferenceDatabase(progressId, url, null, null, true, path, name),
+      );
+      await setDatabases(await getDatabases());
+    } catch (error) {
+      clear();
+      setFailure(String(error));
+    } finally {
+      setInProgress(false);
+      setOperation((previous) => ({ ...previous, inProgress: false, targetDatabaseTitle: null }));
+    }
   }
 
   return (
@@ -267,19 +324,24 @@ function DatabaseCard({
               <Text size="xs">{formatNumber(database.player_count)}</Text>
             </Stack>
           </Group>
-          <ProgressButton
-            id={`db_${databaseId}`}
-            initInstalled={initInstalled}
-            labels={{
-              completed: t("Common.Installed"),
-              action: t("Common.Install"),
-              inProgress: t("Common.Downloading"),
-              finalizing: t("Common.Extracting"),
-            }}
-            onClick={() => downloadDatabase(databaseId, database.downloadLink!, database.title!)}
-            inProgress={inProgress}
-            setInProgress={setInProgress}
-          />
+          {incompatible && !initInstalled && (
+            <Alert color="orange" title="Requires a newer database format">
+              Export this database to PGN in En Croissant v0.16, then import the PGN in Chessora.
+            </Alert>
+          )}
+          {failure && <Alert color="red">{failure}</Alert>}
+          <Button
+            fullWidth
+            loading={inProgress}
+            disabled={incompatible || initInstalled || operation.inProgress}
+            onClick={() => void downloadDatabase(database.downloadLink!, database.title!)}
+          >
+            {initInstalled
+              ? t("Common.Installed")
+              : inProgress
+                ? `${t("Common.Downloading")} ${Math.floor(progress)}%`
+                : t("Common.Install")}
+          </Button>
         </Box>
       </Group>
     </Paper>
