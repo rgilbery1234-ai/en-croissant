@@ -132,7 +132,8 @@ export function useDefaultDatabases(opened: boolean) {
                 title: "Kasparov vs. Deep Blue (1997)",
                 description:
                     "6 games from the python-chess project. Downloads as PGN and converts to Chessora SQLite.",
-                downloadLink: "https://raw.githubusercontent.com/niklasf/python-chess/28c7159ebd30de52bc5ed4c06860d8cdf3ac0384/data/pgn/kasparov-deep-blue-1997.pgn",
+                downloadLink:
+                    "https://raw.githubusercontent.com/niklasf/python-chess/28c7159ebd30de52bc5ed4c06860d8cdf3ac0384/data/pgn/kasparov-deep-blue-1997.pgn",
                 game_count: 6,
                 player_count: 2,
                 event_count: 1,
