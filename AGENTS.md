@@ -1,0 +1,3 @@
+# Chessora development instructions
+
+Use `chessora/v0.15.1-base` for active development. The verified upstream baseline is En Croissant `v0.15.1` at `a5105d8dcb742e8924cedaac324010a0c6ec683c`. Preserve the original workspace layout, board sizing, move list and analysis placement, navigation, themes, pieces, and PGN, SQLite, and training compatibility. Keep changes modular. Keep the historical v0.16.1 feature branch and draft PR separate. Maintain independent Windows installation and application data, and preserve original GPL-3.0 licensing and attribution. See [the baseline and distribution notes](docs/BASELINE.md).
