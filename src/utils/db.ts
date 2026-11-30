@@ -129,16 +129,16 @@ export function useDefaultDatabases(opened: boolean) {
             ...catalog,
             {
                 type: "success",
-                title: "World Championship 2024",
+                title: "Kasparov vs. Deep Blue (1997)",
                 description:
-                    "14 games from PGN Mentor. Downloads as PGN and converts to Chessora SQLite.",
-                downloadLink: "https://www.pgnmentor.com/events/WorldChamp2024.pgn",
-                game_count: 14,
+                    "6 games from the python-chess project. Downloads as PGN and converts to Chessora SQLite.",
+                downloadLink: "https://raw.githubusercontent.com/niklasf/python-chess/28c7159ebd30de52bc5ed4c06860d8cdf3ac0384/data/pgn/kasparov-deep-blue-1997.pgn",
+                game_count: 6,
                 player_count: 2,
                 event_count: 1,
-                filename: "World Championship 2024.db3",
+                filename: "Kasparov vs. Deep Blue (1997).db3",
                 file: "",
-                storage_size: BigInt(9670),
+                storage_size: BigInt(4288),
                 indexed: false,
             } as SuccessDatabaseInfo,
         ];
