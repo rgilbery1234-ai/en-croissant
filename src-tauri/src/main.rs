@@ -149,6 +149,7 @@ fn main() {
             authenticate,
             write_game,
             download_file,
+            db::install::install_reference_database,
             get_tournaments,
             get_db_info,
             get_games,
