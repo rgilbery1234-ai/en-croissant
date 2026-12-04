@@ -12,11 +12,12 @@ import { connect, evaluate, invoke, until } from "./windows-webview.mjs";
 
 assert.equal(process.platform, "win32");
 assert.equal(process.env.GITHUB_ACTIONS, "true");
-const [baseline, candidate, stockfish, rawOutput = "navigation-results"] = process.argv.slice(2);
+const [baseline, stable, candidate, stockfish, rawOutput = "navigation-results"] =
+  process.argv.slice(2);
 const output = resolve(rawOutput);
 mkdirSync(output, { recursive: true });
 const source =
-  '[Event "Navigation benchmark"]\n[Result "*"]\n\n1. e4 e5 2. Nf3 Nc6 3. Bb5 (3. Bc4 Bc5) a6 4. Ba4 Nf6 5. O-O Be7 6. Re1 b5 7. Bb3 d6 8. c3 O-O *\n';
+  '[Event "Navigation benchmark"]\n[Result "*"]\n\n1. e4 e5 2. Nf3 Nc6 3. Bb5 (3. Bc4 Bc5) a6 4. Ba4 Nf6 5. O-O Be7 6. Re1 b5 7. Bb3 d6 8. c3 O-O 9. h3 Nb8 10. d4 Nbd7 11. c4 c6 12. cxb5 *\n';
 const file = join(process.env.RUNNER_TEMP, "Navigation benchmark.pgn");
 writeFileSync(file, source);
 const results = {};
@@ -28,7 +29,9 @@ function boardPositions(moves) {
     return makeFen(board.toSetup()).split(" ")[0];
   });
 }
-const fens = boardPositions("e4 e5 Nf3 Nc6 Bb5 a6 Ba4 Nf6 O-O Be7 Re1 b5 Bb3 d6 c3 O-O");
+const fens = boardPositions(
+  "e4 e5 Nf3 Nc6 Bb5 a6 Ba4 Nf6 O-O Be7 Re1 b5 Bb3 d6 c3 O-O h3 Nb8 d4 Nbd7 c4 c6 cxb5",
+);
 const italian = boardPositions("e4 e5 Nf3 Nc6 Bc4").at(-1);
 const helpers = `(() => {
   const roles = {pawn:"p", knight:"n", bishop:"b", rook:"r", queen:"q", king:"k"};
@@ -45,16 +48,19 @@ const helpers = `(() => {
   }
   window.navTest = { boardFen, frames: [], samples: [], pending: null, running: false, expected: [] };
   const nav = window.navTest;
+  const letters = {"♘":"N","♞":"N","♗":"B","♝":"B","♖":"R","♜":"R","♕":"Q","♛":"Q","♔":"K","♚":"K"};
   const start = (fen) => {
     if (nav.pending) nav.samples.push({superseded:true});
-    nav.pending = {fen, started:performance.now()};
+    nav.lastInput = performance.now();
+    nav.settled = null;
+    nav.pending = {fen, started:nav.lastInput};
   };
   document.addEventListener("keydown", event => {
     if (nav.running && ["ArrowLeft", "ArrowRight"].includes(event.key) && nav.expected.length) start(nav.expected.shift());
   }, true);
   nav.mouse = (selector, label, fen) => {
     const item = Array.from(document.querySelectorAll(selector)).find(el =>
-      el.getClientRects().length && (label === null || el.textContent.trim() === label));
+      el.getClientRects().length && (label === null || el.textContent.trim().replace(/^./, c => letters[c] ?? c) === label));
     if (!item) throw new Error("Missing navigation control " + label);
     start(fen);
     item.click();
@@ -63,9 +69,14 @@ const helpers = `(() => {
     if (nav.running) {
       if (nav.previousFrame) nav.frames.push(now - nav.previousFrame);
       nav.previousFrame = now;
+      const active = document.querySelectorAll("#left cg-board piece.anim, #left cg-board piece.fading").length;
+      nav.maxAnimating = Math.max(nav.maxAnimating, active);
       if (nav.pending && boardFen() === nav.pending.fen) {
         nav.samples.push({ms: performance.now() - nav.pending.started});
         nav.pending = null;
+      }
+      if (!nav.pending && !active && nav.lastInput && nav.settled === null) {
+        nav.settled = performance.now() - nav.lastInput;
       }
     }
     requestAnimationFrame(frame);
@@ -133,7 +144,8 @@ async function benchmark(socket, stockfishPath, version) {
     "the complete board and repertoire",
   );
   await evaluate(socket, helpers);
-  const durations = version === "0.15.1" ? [null] : [50, 100, 150, 200, 350, 0];
+  const durations =
+    version === "0.15.1" ? [null] : version === "0.15.8" ? [200, 350] : [50, 100, 150, 200, 350, 0];
   const rows = [];
   const right = "ArrowRight";
   const left = "ArrowLeft";
@@ -150,42 +162,82 @@ async function benchmark(socket, stockfishPath, version) {
       3500,
     );
 
+  if (version === "0.15.9" && process.env.CHESSORA_NAVIGATION_PREFLIGHT !== "1") {
+    await board(fens[0]);
+    const arrowCount = () =>
+      evaluate(socket, 'document.querySelectorAll("#left svg.cg-shapes > g > g").length');
+    const drawArrow = () =>
+      evaluate(
+        socket,
+        `(async () => {
+      const board = document.querySelector("#left cg-board");
+      const rect = board.getBoundingClientRect();
+      const event = (type, rank, target) => target.dispatchEvent(new MouseEvent(type, {
+        button: 2, buttons: type === "mouseup" ? 0 : 2, bubbles: true,
+        clientX: rect.left + rect.width * 4.5 / 8,
+        clientY: rect.top + rect.height * (8.5 - rank) / 8,
+      }));
+      const settle = () => new Promise(done => setTimeout(done, 80));
+      event("mousedown", 2, board);
+      event("mousemove", 4, document);
+      await settle();
+      event("mouseup", 4, document);
+      await settle();
+      return true;
+    })()`,
+      );
+    const before = await arrowCount();
+    await drawArrow();
+    assert.equal(await arrowCount(), before + 1, "A saved arrow should appear only once.");
+    await drawArrow();
+    assert.equal(await arrowCount(), before, "Drawing the same arrow again should remove it.");
+    results[version].annotations = "draw and toggle passed";
+    save();
+  }
+
   async function run(label, duration, actions, finalFen) {
     await mouse(selector("chevrons-left"), null, fens[0]);
     await board(fens[0]);
     await sleep(375);
     await evaluate(
       socket,
-      "document.activeElement?.blur(); Object.assign(window.navTest, {frames:[], samples:[], pending:null, previousFrame:null, running:true}); true",
+      "document.activeElement?.blur(); Object.assign(window.navTest, {frames:[], samples:[], pending:null, previousFrame:null, settled:null, lastInput:null, maxAnimating:0, running:true}); true",
     );
     await actions();
     await board(finalFen);
-    await sleep(100);
     const result = await evaluate(
       socket,
-      `(() => {
+      `(async () => {
       const nav = window.navTest;
+      const deadline = performance.now() + 1100;
+      while (nav.settled === null && performance.now() < deadline)
+        await new Promise(done => requestAnimationFrame(done));
       nav.running = false;
-      return {frames:nav.frames, samples:nav.samples, final:nav.boardFen(), fades:document.querySelectorAll("#left cg-board piece.fading").length};
+      return {frames:nav.frames, samples:nav.samples, final:nav.boardFen(), settledMs:nav.settled, maxAnimating:nav.maxAnimating, fades:document.querySelectorAll("#left cg-board piece.fading").length};
     })()`,
     );
     assert.equal(result.final, finalFen);
+    assert.ok(Number.isFinite(result.settledMs), "The renderer must finish the final animation.");
+    if (label === "held right and left" && duration !== null) {
+      assert.equal(result.maxAnimating > 0, duration > 0, "The animation setting must take effect.");
+    }
+    if (label === "while Stockfish runs") assert.ok(result.maxAnimating > 0);
     rows.push({ label, duration, ...result });
     results[version].rows = rows;
     save();
   }
-  for (const duration of durations) {
-    if (duration != null) {
-      await evaluate(
-        socket,
-        `(() => {
+  const setAnimation = (duration) =>
+    evaluate(
+      socket,
+      `(() => {
         const value = JSON.stringify({enabled:${duration > 0},duration:${duration || 200}});
         localStorage.setItem("piece-animation", value);
         window.dispatchEvent(new StorageEvent("storage", {key:"piece-animation",newValue:value,storageArea:localStorage}));
         return true;
       })()`,
-      );
-    }
+    );
+  for (const duration of durations) {
+    if (duration != null) await setAnimation(duration);
     await run(
       "held right and left",
       duration,
@@ -230,8 +282,30 @@ async function benchmark(socket, stockfishPath, version) {
       },
       fens[5],
     );
+    await run(
+      "capture and reversal",
+      duration,
+      async () => {
+        await mouse("#bottomRight button", "c6", fens[22]);
+        await board(fens[22]);
+        await sleep(375);
+        await keyboard(
+          socket,
+          [right, left, right, left, right],
+          [fens[23], fens[22], fens[23], fens[22], fens[23]],
+          false,
+        );
+      },
+      fens[23],
+    );
+    await until(
+      () => evaluate(socket, '!document.querySelector("#left cg-board piece.fading")'),
+      "the captured piece to clear",
+      3500,
+    );
   }
   if (stockfishPath) {
+    if (version !== "0.15.1") await setAnimation(200);
     const engine = "navigation-stockfish";
     const tab = "navigation-benchmark";
     const analysis = invoke(
@@ -273,11 +347,12 @@ async function benchmark(socket, stockfishPath, version) {
 
 for (const [installer, appName, version] of [
   [baseline, "en-croissant", "0.15.1"],
+  [stable, "Chessora", "0.15.8"],
   [candidate, "Chessora", "0.15.9"],
 ]) {
   execFileSync(resolve(installer), ["/S"], { timeout: 120000 });
   const executable = join(process.env.LOCALAPPDATA, appName, appName.toLowerCase() + ".exe");
-  const port = appName === "Chessora" ? 41785 : 41784;
+  const port = 41780 + Number(version.split(".").at(-1));
   const ready = join(output, version + "-ready.json");
   const stop = join(output, version + "-stop");
   const wrapper = spawn(
@@ -320,7 +395,7 @@ for (const [installer, appName, version] of [
     socket = await connect(target.webSocketDebuggerUrl);
     await until(() => evaluate(socket, "Boolean(window.__TAURI_INTERNALS__?.invoke)"), "Tauri IPC");
     assert.equal(await invoke(socket, "plugin:app|version", {}), version);
-    await benchmark(socket, version === "0.15.9" ? stockfish : null, version);
+    await benchmark(socket, stockfish, version);
   } finally {
     socket?.close();
     writeFileSync(stop, "");

@@ -4,7 +4,6 @@ import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { createReadStream, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
 import { Chess } from "chessops/chess";
 import { makeFen, parseFen } from "chessops/fen";
 import { parseSan } from "chessops/san";
@@ -13,6 +12,7 @@ import { connect, evaluate, invoke, until } from "./windows-webview.mjs";
 assert.equal(process.platform, "win32");
 assert.equal(process.env.GITHUB_ACTIONS, "true", "Run in a disposable Windows account.");
 const [installer, version, artifacts = "latency-results"] = process.argv.slice(2);
+const exposesCacheProfile = version !== "0.15.8";
 const output = resolve(artifacts);
 const suite = join(process.env.RUNNER_TEMP, "Chessora latency");
 const database = join(suite, "Gigabase.db3");
@@ -247,11 +247,17 @@ async function checkBuildUi(socket) {
       if (!button) throw new Error("Missing move control");
       button.click();
       let spinner = false;
+      let boardMs;
+      const target = ${JSON.stringify(heading === "Your response" ? "e2" : "e4")};
       while (performance.now() - started < 15000) {
         const panel = document.querySelector("#topRight");
-        if (!panel.innerText.includes("Your response") && !panel.innerText.includes("Opponent's moves")) spinner = true;
-        if (panel.innerText.includes(${JSON.stringify(heading)})) {
-          return { ms: performance.now() - started, spinner };
+        const text = panel.innerText;
+        if (!text.includes("Your response") && !text.includes("Opponent's moves") &&
+            text.includes("Loading position data...")) spinner = true;
+        if (boardMs === undefined && Array.from(document.querySelectorAll("#left cg-board piece.white.pawn"))
+            .some(piece => !piece.cgFading && piece.cgKey === target)) boardMs = performance.now() - started;
+        if (boardMs !== undefined && text.includes(${JSON.stringify(heading)})) {
+          return { ms: performance.now() - started, boardMs, spinner };
         }
         await new Promise(resolve => requestAnimationFrame(resolve));
       }
@@ -350,6 +356,16 @@ try {
     "window.searchTrace.filter(row => row.event === 'search_profile')",
   );
   save();
+  const saved = new Map(results.passes.first.map(({ label, stats }) => [label, stats]));
+  for (const row of results.passes.repeated) assert.deepEqual(row.stats, saved.get(row.label));
+  assert.deepEqual(saved.get("Transposition 1"), saved.get("Transposition 2"));
+  if (exposesCacheProfile) {
+    assert.ok(
+      results.passes.repeated.every(({ id }) =>
+        results.profile.some((row) => row.id === id && row.source === "memory"),
+      ),
+    );
+  }
   results.ui = await checkBuildUi(app.socket);
   save();
 } finally {
@@ -363,6 +379,17 @@ try {
     reopened.socket,
     "window.searchTrace.filter(row => row.event === 'search_profile')",
   );
+  save();
+  for (const [index, row] of results.passes.restart.entries()) {
+    assert.deepEqual(row.stats, results.passes.first[index].stats);
+    if (exposesCacheProfile) {
+      assert.ok(
+        results.restartProfile.some(
+          (profile) => profile.id === row.id && ["disk", "memory"].includes(profile.source),
+        ),
+      );
+    }
+  }
   assert.equal(statSync(index).mtimeMs, indexStamp);
   assert.equal(await hashFile(database), originalHash);
   assert.equal(readFileSync(pgn, "utf8"), pgnSource);
