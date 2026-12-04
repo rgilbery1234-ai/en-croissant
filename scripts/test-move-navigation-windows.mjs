@@ -17,7 +17,7 @@ const [baseline, stable, candidate, stockfish, rawOutput = "navigation-results"]
 const output = resolve(rawOutput);
 mkdirSync(output, { recursive: true });
 const source =
-  '[Event "Navigation benchmark"]\n[Result "*"]\n\n1. e4 e5 2. Nf3 Nc6 3. Bb5 (3. Bc4 Bc5) a6 4. Ba4 Nf6 5. O-O Be7 6. Re1 b5 7. Bb3 d6 8. c3 O-O *\n';
+  '[Event "Navigation benchmark"]\n[Result "*"]\n\n1. e4 e5 2. Nf3 Nc6 3. Bb5 (3. Bc4 Bc5) a6 4. Ba4 Nf6 5. O-O Be7 6. Re1 b5 7. Bb3 d6 8. c3 O-O 9. h3 Nb8 10. d4 Nbd7 11. c4 c6 12. cxb5 *\n';
 const file = join(process.env.RUNNER_TEMP, "Navigation benchmark.pgn");
 writeFileSync(file, source);
 const results = {};
@@ -29,7 +29,9 @@ function boardPositions(moves) {
     return makeFen(board.toSetup()).split(" ")[0];
   });
 }
-const fens = boardPositions("e4 e5 Nf3 Nc6 Bb5 a6 Ba4 Nf6 O-O Be7 Re1 b5 Bb3 d6 c3 O-O");
+const fens = boardPositions(
+  "e4 e5 Nf3 Nc6 Bb5 a6 Ba4 Nf6 O-O Be7 Re1 b5 Bb3 d6 c3 O-O h3 Nb8 d4 Nbd7 c4 c6 cxb5",
+);
 const italian = boardPositions("e4 e5 Nf3 Nc6 Bc4").at(-1);
 const helpers = `(() => {
   const roles = {pawn:"p", knight:"n", bishop:"b", rook:"r", queen:"q", king:"k"};
@@ -265,6 +267,27 @@ async function benchmark(socket, stockfishPath, version) {
         }
       },
       fens[5],
+    );
+    await run(
+      "capture and reversal",
+      duration,
+      async () => {
+        await mouse("#bottomRight button", "c6", fens[22]);
+        await board(fens[22]);
+        await sleep(375);
+        await keyboard(
+          socket,
+          [right, left, right, left, right],
+          [fens[23], fens[22], fens[23], fens[22], fens[23]],
+          false,
+        );
+      },
+      fens[23],
+    );
+    await until(
+      () => evaluate(socket, '!document.querySelector("#left cg-board piece.fading")'),
+      "the captured piece to clear",
+      3500,
     );
   }
   if (stockfishPath) {
