@@ -1,0 +1,47 @@
+name: Compare En Croissant Database v2 and Chessora on Windows
+on:
+  push:
+    branches: [test/database-v2-benchmark]
+permissions:
+  contents: read
+jobs:
+  compare:
+    if: github.repository == 'rgilbery1234-ai/en-croissant'
+    runs-on: windows-2022
+    timeout-minutes: 135
+    strategy:
+      fail-fast: false
+      matrix:
+        dataset: [fixture, gigabase]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: '10.32.1'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Download and verify the released x64 installers
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          curl.exe -fsSL --retry 3 -o upstream.exe https://github.com/franciscoBSalgueiro/en-croissant/releases/download/v0.16.0/en-croissant_0.16.0_x64-setup.exe
+          if ((Get-FileHash upstream.exe -Algorithm SHA256).Hash -ne '7048457f6700b639da2c844e6e76c9c1e24c01217335dda6b38e387b0e082da8') {
+            throw 'Upstream 0.16.0 installer checksum mismatch.'
+          }
+          curl.exe -fsSL --retry 3 -o chessora-stable.exe https://github.com/rgilbery1234-ai/en-croissant/releases/download/chessora-v0.15.10/Chessora_0.15.10_x64-setup.exe
+          if ((Get-FileHash chessora-stable.exe -Algorithm SHA256).Hash -ne '27d59ababb5367826f56917b11f6963b57557ca49f94180600233a2bdc92c1ff') {
+            throw 'Chessora 0.15.10 installer checksum mismatch.'
+          }
+      - name: Compare both real Windows applications under the 8 GiB process-tree limit
+        run: node scripts/test-database-v2-windows.mjs upstream.exe chessora-stable.exe benchmark-results ${{ matrix.dataset }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: database-v2-${{ matrix.dataset }}-windows
+          path: benchmark-results/
+          if-no-files-found: error
