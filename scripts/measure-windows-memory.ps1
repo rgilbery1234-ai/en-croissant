@@ -78,7 +78,6 @@ public sealed class ChessoraMemoryJob : IDisposable {
     public readonly ulong Cap;
 
     public ChessoraMemoryJob(string exe, ulong bytes) {
-        Cap = bytes;
         job = CreateJobObject(IntPtr.Zero, null);
         if (job == IntPtr.Zero) {
             Marshal.FreeHGlobal(buffer);
@@ -90,6 +89,7 @@ public sealed class ChessoraMemoryJob : IDisposable {
             limits.JobMemoryLimit = new UIntPtr(bytes);
             if (!SetInformationJobObject(job, ExtendedLimits, ref limits, Marshal.SizeOf<Limits>()))
                 throw new Win32Exception();
+            Cap = ReadLimits().JobMemoryLimit.ToUInt64();
             var startup = new Startup { Size = Marshal.SizeOf<Startup>() };
             ProcessInfo child;
             if (!CreateProcess(exe, new StringBuilder("\"" + exe + "\""), IntPtr.Zero,
@@ -113,10 +113,17 @@ public sealed class ChessoraMemoryJob : IDisposable {
         }
     }
 
+    Limits ReadLimits() {
+        int ignored;
+        if (!QueryInformationJobObject(job, ExtendedLimits, buffer, Marshal.SizeOf<Limits>(), out ignored))
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not read the Windows job memory limits.");
+        return Marshal.PtrToStructure<Limits>(buffer);
+    }
+
     public long[] Sample() {
         int ignored;
         if (!QueryInformationJobObject(job, ProcessIdList, buffer, 4096, out ignored))
-            throw new Win32Exception();
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not list the Windows job processes.");
         int count = Marshal.ReadInt32(buffer, 4);
         long workingSet = 0, privateBytes = 0, appWorkingSet = 0;
         for (int index = 0; index < count; index++) {
@@ -135,9 +142,7 @@ public sealed class ChessoraMemoryJob : IDisposable {
                 // The job still reports its aggregate commit if a child cannot be sampled.
             }
         }
-        if (!QueryInformationJobObject(job, ExtendedLimits, buffer, 4096, out ignored))
-            throw new Win32Exception();
-        var limits = Marshal.PtrToStructure<Limits>(buffer);
+        var limits = ReadLimits();
         return new long[] { count, workingSet, privateBytes, appWorkingSet, (long)limits.PeakJobMemory.ToUInt64() };
     }
 

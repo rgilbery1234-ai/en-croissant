@@ -1,6 +1,6 @@
 # Chessora Animation Edition
 
-This branch was created at the verified upstream v0.15.1 release. It reapplies Chessora identity and the independent signed updater, with configurable Chessground animations and modern catalogue import. The edition uses the original board layout, Practice, Build, and SQLite query code. Existing application data is kept, including any historical metadata unused by this branch.
+This branch was created at the verified upstream v0.15.1 release. It reapplies Chessora identity and the independent signed updater, with configurable Chessground animations and modern catalogue import. It keeps the original board layout, Practice and Build panels, and SQLite file format. Existing application data is kept, including any historical metadata unused by this branch.
 
 ## Database compatibility
 

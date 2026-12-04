@@ -140,6 +140,14 @@ async function openRepertoire(socket, referencePath) {
   );
   await click(socket, 'a[href="/files"]');
   await click(socket, "span, p", "Memory repertoire");
+  await until(
+    () =>
+      evaluate(
+        socket,
+        '[...document.querySelectorAll("button")].some(button => button.textContent.trim() === "e4" && button.getClientRects().length)',
+      ),
+    "the selected repertoire's PGN preview",
+  );
   await click(socket, "button:has(.tabler-icon-zoom-check)");
   await click(socket, '[role="tab"]', "Practice");
   await click(socket, '[role="tab"]', "Train");
@@ -232,6 +240,7 @@ const current = await startApp("fixed", 41781);
 let databaseHash;
 try {
   results.environment = current.job;
+  save();
   const { socket } = current;
   const installDatabase = (id, source, path, remote, timeout) =>
     invoke(
