@@ -46,6 +46,7 @@ const helpers = `(() => {
   }
   window.navTest = { boardFen, frames: [], samples: [], pending: null, running: false, expected: [] };
   const nav = window.navTest;
+  const letters = {"♘":"N","♞":"N","♗":"B","♝":"B","♖":"R","♜":"R","♕":"Q","♛":"Q","♔":"K","♚":"K"};
   const start = (fen) => {
     if (nav.pending) nav.samples.push({superseded:true});
     nav.pending = {fen, started:performance.now()};
@@ -55,7 +56,7 @@ const helpers = `(() => {
   }, true);
   nav.mouse = (selector, label, fen) => {
     const item = Array.from(document.querySelectorAll(selector)).find(el =>
-      el.getClientRects().length && (label === null || el.textContent.trim() === label));
+      el.getClientRects().length && (label === null || el.textContent.trim().replace(/^./, c => letters[c] ?? c) === label));
     if (!item) throw new Error("Missing navigation control " + label);
     start(fen);
     item.click();
