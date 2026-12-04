@@ -3,7 +3,8 @@ param(
   [Parameter(Mandatory)][string]$Ready,
   [Parameter(Mandatory)][string]$Stop,
   [Parameter(Mandatory)][string]$Samples,
-  [switch]$IncludeCpu
+  [switch]$IncludeCpu,
+  [string]$InputPgn = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -85,7 +86,7 @@ public sealed class ChessoraMemoryJob : IDisposable {
     public readonly uint Pid;
     public readonly ulong Cap;
 
-    public ChessoraMemoryJob(string exe, ulong bytes) {
+    public ChessoraMemoryJob(string exe, ulong bytes, string inputPgn) {
         job = CreateJobObject(IntPtr.Zero, null);
         if (job == IntPtr.Zero) {
             Marshal.FreeHGlobal(buffer);
@@ -100,7 +101,9 @@ public sealed class ChessoraMemoryJob : IDisposable {
             Cap = ReadLimits().JobMemoryLimit.ToUInt64();
             var startup = new Startup { Size = Marshal.SizeOf<Startup>() };
             ProcessInfo child;
-            if (!CreateProcess(exe, new StringBuilder("\"" + exe + "\""), IntPtr.Zero,
+            var command = new StringBuilder("\"" + exe + "\"");
+            if (!String.IsNullOrEmpty(inputPgn)) command.Append(" \"").Append(inputPgn).Append('"');
+            if (!CreateProcess(exe, command, IntPtr.Zero,
                     IntPtr.Zero, false, CreateSuspended, IntPtr.Zero,
                     System.IO.Path.GetDirectoryName(exe), ref startup, out child))
                 throw new Win32Exception();
@@ -168,7 +171,7 @@ public sealed class ChessoraMemoryJob : IDisposable {
 }
 '@
 
-$job = [ChessoraMemoryJob]::new($Executable, 8GB)
+$job = [ChessoraMemoryJob]::new($Executable, 8GB, $InputPgn)
 $writer = $null
 try {
   $writer = [System.IO.StreamWriter]::new($Samples, $false)

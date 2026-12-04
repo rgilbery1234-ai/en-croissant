@@ -657,7 +657,7 @@ impl Matches {
     }
 }
 
-#[derive(Default, Serialize)]
+#[derive(Clone, Default, Serialize)]
 struct SearchProfile {
     source: &'static str,
     lookup_ms: f64,
@@ -1024,6 +1024,27 @@ pub async fn is_position_in_db(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_identity_preserves_rights_and_ignores_clock_counters() {
+        let initial = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w ";
+        let standard = PositionQuery::exact_from_fen(&format!("{initial}KQkq - 0 1")).unwrap();
+        let transposed = PositionQuery::exact_from_fen(&format!("{initial}KQkq - 4 7")).unwrap();
+        let rights_lost = PositionQuery::exact_from_fen(&format!("{initial}- - 0 1")).unwrap();
+        assert_eq!(standard.identity(), transposed.identity());
+        assert_ne!(standard.identity(), rights_lost.identity());
+        assert!(!rights_lost.matches(&Chess::default()));
+
+        let key = |board, en_passant| {
+            PositionQuery::exact_from_fen(&format!("{board} w - {en_passant} 0 2"))
+                .unwrap()
+                .identity()
+        };
+        let capturable = "4k3/8/8/3pP3/8/8/8/4K3";
+        assert_ne!(key(capturable, "d6"), key(capturable, "-"));
+        let uncapturable = "4k3/8/8/3p4/8/8/8/4K3";
+        assert_eq!(key(uncapturable, "d6"), key(uncapturable, "-"));
+    }
 
     fn assert_partial_match(fen1: &str, fen2: &str) {
         let query = PositionQuery::partial_from_fen(fen1).unwrap();
