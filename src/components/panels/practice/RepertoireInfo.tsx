@@ -23,12 +23,22 @@ import {
   IconPlayerPlay,
 } from "@tabler/icons-react";
 import { useAtomValue } from "jotai";
-import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useEffectEvent,
+  useId,
+  useMemo,
+  useState,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { useStore } from "zustand";
 import { TreeStateContext } from "@/components/common/TreeStateContext";
 import { coverageMinGamesAtom, currentTabAtom, referenceDbAtom } from "@/state/atoms";
-import { searchPosition } from "@/utils/db";
+import { useLocalPositionSearch } from "@/hooks/useLocalPositionSearch";
+import DatabaseLoader from "../database/DatabaseLoader";
+import type { LocalOptions } from "../database/DatabasePanel";
 import { roundKeepSum } from "@/utils/format";
 import { isPrefix } from "@/utils/misc";
 import {
@@ -69,51 +79,35 @@ function RepertoireInfo() {
 
   const rootStructureHash = useMemo(() => getTreeStructureHash(root), [root]);
 
-  const [rawOpenings, setRawOpenings] = useState<
-    { move: string; white: number; draw: number; black: number }[]
-  >([]);
-  const [loading, setLoading] = useState(false);
-
-  const currentFenRef = useRef(currentNode.fen);
-  currentFenRef.current = currentNode.fen;
-
-  useEffect(() => {
-    if (!referenceDb) {
-      setRawOpenings([]);
-      return;
-    }
-
-    const queryFen = currentNode.fen;
-    setLoading(true);
-
-    searchPosition(
-      {
-        path: referenceDb,
-        type: "exact",
-        fen: queryFen,
-        color: "white",
-        player: null,
-        result: "any",
-      },
-      "build-tab",
-    )
-      .then(([openings]) => {
-        if (queryFen !== currentFenRef.current) return;
-        setRawOpenings(openings.filter((op) => op.move !== "*"));
-        setLoading(false);
-      })
-      .catch(() => {
-        if (queryFen !== currentFenRef.current) return;
-        setRawOpenings([]);
-        setLoading(false);
-      });
-  }, [currentNode.fen, referenceDb]);
+  const searchId = useId();
+  const positionTab = `${searchId}:build-position`;
+  const coverageTab = `${searchId}:build-coverage`;
+  const options = useMemo<LocalOptions | null>(
+    () =>
+      referenceDb
+        ? {
+            path: referenceDb,
+            type: "exact",
+            fen: currentNode.fen,
+            color: "white",
+            player: null,
+            result: "any",
+          }
+        : null,
+    [currentNode.fen, referenceDb],
+  );
+  const positionSearch = useLocalPositionSearch(options, positionTab, false);
+  const rawOpenings = useMemo(
+    () => positionSearch.data?.[0].filter((opening) => opening.move !== "*") ?? [],
+    [positionSearch.data],
+  );
 
   const [coverageMap, setCoverageMap] = useState<Map<string, number>>(new Map());
   const [gamesMap, setGamesMap] = useState<Map<string, number>>(new Map());
   const [missingGamesMap, setMissingGamesMap] = useState<Map<string, number>>(new Map());
   const [coverageLoading, setCoverageLoading] = useState(false);
-  const coverageVersionRef = useRef(0);
+  const [coverageError, setCoverageError] = useState<string>();
+  const [coverageAttempt, setCoverageAttempt] = useState(0);
 
   const startPath = headers.start || [];
   const startPathKey = startPath.join(",");
@@ -122,25 +116,52 @@ function RepertoireInfo() {
     hasStart && position.length < startPath.length && isPrefix(position, startPath);
   const isEmptyTree = root.children.length === 0;
 
+  const computeCoverage = useEffectEvent((file: string, signal: AbortSignal) =>
+    computeTreeCoverage(root, orientation, file, minGames, startPath, { tab: coverageTab, signal }),
+  );
+
   useEffect(() => {
     if (!referenceDb) {
       setCoverageMap(new Map());
       setGamesMap(new Map());
       setMissingGamesMap(new Map());
       setCoverageLoading(false);
+      setCoverageError(undefined);
       return;
     }
-    const version = ++coverageVersionRef.current;
+    const controller = new AbortController();
     setCoverageLoading(true);
-    computeTreeCoverage(root, orientation, referenceDb, minGames, startPath).then((result) => {
-      if (version === coverageVersionRef.current) {
-        setCoverageMap(result.coverageMap);
-        setGamesMap(result.gamesMap);
-        setMissingGamesMap(result.missingGamesMap);
-        setCoverageLoading(false);
-      }
-    });
-  }, [rootStructureHash, orientation, referenceDb, startPathKey, minGames]);
+    setCoverageError(undefined);
+    // Prioritize the visible board position when both operations start together.
+    const start = setTimeout(() => {
+      computeCoverage(referenceDb, controller.signal).then(
+        (result) => {
+          if (controller.signal.aborted) return;
+          setCoverageMap(result.coverageMap);
+          setGamesMap(result.gamesMap);
+          setMissingGamesMap(result.missingGamesMap);
+          setCoverageLoading(false);
+        },
+        (cause: unknown) => {
+          if (controller.signal.aborted) return;
+          setCoverageMap(new Map());
+          setGamesMap(new Map());
+          setMissingGamesMap(new Map());
+          setCoverageError(cause instanceof Error ? cause.message : String(cause));
+          setCoverageLoading(false);
+        },
+      );
+    }, 150);
+    return () => {
+      clearTimeout(start);
+      controller.abort();
+    };
+  }, [rootStructureHash, orientation, referenceDb, startPathKey, minGames, coverageAttempt]);
+
+  function retry() {
+    positionSearch.retry();
+    setCoverageAttempt((previous) => previous + 1);
+  }
 
   const positionMoves = useMemo(() => {
     const total = rawOpenings.reduce((acc, op) => acc + op.white + op.black + op.draw, 0);
@@ -326,29 +347,46 @@ function RepertoireInfo() {
         </Paper>
       )}
 
-      {loading ? (
-        <Stack align="center" justify="center" style={{ flex: 1 }} py="xl">
-          <Loader size="sm" />
-          <Text fz="sm" c="dimmed">
-            {t("Board.Practice.Build.Loading")}
-          </Text>
+      {(positionSearch.error || coverageError) && (
+        <Alert color="red" mt="sm">
+          {positionSearch.error || coverageError}
+          <Button size="xs" variant="subtle" onClick={retry}>
+            {t("Common.Retry", { defaultValue: "Retry" })}
+          </Button>
+        </Alert>
+      )}
+      {coverageLoading && !positionSearch.isLoading && !positionSearch.error && (
+        <DatabaseLoader isLoading tab={coverageTab} file={referenceDb} />
+      )}
+      {positionSearch.isLoading ? (
+        <Stack justify="center" style={{ flex: 1 }} py="xl">
+          <Group justify="center" gap="xs">
+            <Loader size="sm" />
+            <Text fz="sm" c="dimmed">
+              {t("Board.Practice.Build.Loading")}
+            </Text>
+          </Group>
+          <DatabaseLoader isLoading tab={positionTab} file={referenceDb} />
         </Stack>
       ) : (
-        <MovesView
-          isUserTurn={isUserTurn}
-          currentNode={currentNode}
-          position={position}
-          positionMoves={positionMoves}
-          coverageMap={coverageMap}
-          coverageLoading={coverageLoading}
-          root={root}
-          nextGap={nextGap}
-          biggestGap={biggestGap}
-          goToMove={goToMove}
-          onMoveClick={handleMoveClick}
-          t={t}
-          minGames={minGames}
-        />
+        !positionSearch.error && (
+          <MovesView
+            isUserTurn={isUserTurn}
+            currentNode={currentNode}
+            position={position}
+            positionMoves={positionMoves}
+            coverageMap={coverageMap}
+            coverageLoading={coverageLoading}
+            coverageFailed={Boolean(coverageError)}
+            root={root}
+            nextGap={nextGap}
+            biggestGap={biggestGap}
+            goToMove={goToMove}
+            onMoveClick={handleMoveClick}
+            t={t}
+            minGames={minGames}
+          />
+        )
       )}
       <Divider pb="sm" />
       <TreeStatsBar stats={stats} t={t} />
@@ -385,6 +423,7 @@ function MovesView({
   positionMoves,
   coverageMap,
   coverageLoading,
+  coverageFailed,
   root,
   nextGap,
   biggestGap,
@@ -399,6 +438,7 @@ function MovesView({
   positionMoves: PositionMove[];
   coverageMap: Map<string, number>;
   coverageLoading: boolean;
+  coverageFailed: boolean;
   root: TreeNode;
   nextGap: number[] | null;
   biggestGap: number[] | null;
@@ -654,21 +694,24 @@ function MovesView({
               </>
             )}
 
-            {!nextGap && !biggestGap && (isUserTurn ? hasResponses : positionMoves.length > 0) && (
-              <>
-                <Divider />
-                <Paper p="sm" withBorder>
-                  <Group gap="xs" justify="center">
-                    <ThemeIcon size="sm" color="green" variant="light" radius="xl">
-                      <IconCheck size={14} />
-                    </ThemeIcon>
-                    <Text fz="sm" c="green" fw={500}>
-                      {t("Board.Practice.Build.NoGapsFound")}
-                    </Text>
-                  </Group>
-                </Paper>
-              </>
-            )}
+            {!coverageFailed &&
+              !nextGap &&
+              !biggestGap &&
+              (isUserTurn ? hasResponses : positionMoves.length > 0) && (
+                <>
+                  <Divider />
+                  <Paper p="sm" withBorder>
+                    <Group gap="xs" justify="center">
+                      <ThemeIcon size="sm" color="green" variant="light" radius="xl">
+                        <IconCheck size={14} />
+                      </ThemeIcon>
+                      <Text fz="sm" c="green" fw={500}>
+                        {t("Board.Practice.Build.NoGapsFound")}
+                      </Text>
+                    </Group>
+                  </Paper>
+                </>
+              )}
           </>
         )}
       </Stack>

@@ -12,3 +12,9 @@ Choose **Databases → Add** to install MillionBase or Lumbra's Gigabase from th
 2. Install MillionBase and, where disk space permits, Lumbra's Gigabase. Check the game count, filtering, position and player searches, opening statistics and coverage in original Build. Test local DuckDB, SQLite, PGN and corrupt inputs.
 3. Install the loopback test candidate through Chessora after saving open tabs. Check that Chessora retains PGNs, databases, settings and engines. Test startup check, manual check, notes, download progress, confirmation and invalid signatures.
 4. Approve the permanent production public key, gated environment and release separately. The first Stable bootstrap must exceed the test candidate version. [Release guide](RELEASING.md)
+
+## Build mode with large databases
+
+Build creates the derived position-search index when first needed and reports how many games it has indexed or searched. Indexing reads the SQLite games in bounded batches. It uses the existing index when compatible and replaces a stale or oversized legacy sidecar only after a complete rebuild. The SQLite database and its annotations stay in place. Build requests opening counts, and the Database panel loads game samples when its Games tab is open.
+
+The Windows acceptance job uses the live Gigabase, navigates a repertoire during indexing, checks coverage and canceled searches, and verifies that Gigabase and the PGN retain their contents. A Windows Job Object caps committed memory for Chessora and its WebView children at 8 GiB. The report records the host RAM separately from the app process-tree memory samples.

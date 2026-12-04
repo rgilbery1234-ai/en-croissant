@@ -616,8 +616,9 @@ pub async fn analyze_game(
             if let Some(reference) = options.reference_db.clone() {
                 analysis.novelty = !is_position_in_db(
                     reference,
-                    GameQuery::new().position(query.clone()).clone(),
-                    state.clone(),
+                    GameQuery::new().position(query),
+                    app.clone(),
+                    cancel_flag.clone(),
                 )
                 .await?;
                 if analysis.novelty {

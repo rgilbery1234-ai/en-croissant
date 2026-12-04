@@ -165,27 +165,38 @@ export async function getTournamentGames(file: string, id: number) {
     });
 }
 
-export async function searchPosition(options: LocalOptions, tab: string) {
-    const res = await commands.searchPosition(
-        options.path!,
-        {
-            player1: options.color === "white" ? options.player : undefined,
-            player2: options.color === "black" ? options.player : undefined,
-            position: {
-                fen: options.fen,
-                type_: options.type,
+export async function searchPosition(
+    options: LocalOptions,
+    tab: string,
+    { signal, includeGames = true }: { signal?: AbortSignal; includeGames?: boolean } = {},
+) {
+    signal?.throwIfAborted();
+    if (!options.path) throw new Error("Missing reference database");
+
+    const requestId = crypto.randomUUID();
+    const cancel = () => {
+        void commands.cancelPositionSearch(requestId).catch(() => {});
+    };
+    signal?.addEventListener("abort", cancel, { once: true });
+    try {
+        const result = await commands.searchPosition(
+            options.path,
+            {
+                player1: options.color === "white" ? options.player : undefined,
+                player2: options.color === "black" ? options.player : undefined,
+                position: { fen: options.fen, type_: options.type },
+                start_date: options.start_date,
+                end_date: options.end_date,
+                wanted_result: options.result,
             },
-            start_date: options.start_date,
-            end_date: options.end_date,
-            wanted_result: options.result,
-        },
-        tab,
-    );
-    if (res.status === "error") {
-        if (res.error !== "Search stopped") {
-            unwrap(res);
-        }
-        return Promise.reject();
+            tab,
+            requestId,
+            includeGames,
+        );
+        signal?.throwIfAborted();
+        if (result.status === "error") throw new Error(result.error);
+        return result.data;
+    } finally {
+        signal?.removeEventListener("abort", cancel);
     }
-    return res.data;
 }

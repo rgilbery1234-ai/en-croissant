@@ -1,42 +1,55 @@
 use std::{
-    fs::{File, OpenOptions},
-    io::{self, BufReader, BufWriter, Read, Write},
+    fs::{self, File},
+    io::{self, BufRead, BufReader, BufWriter, Read, Write},
     path::{Path, PathBuf},
-    sync::Arc,
+    time::UNIX_EPOCH,
 };
 
-use memmap2::Mmap;
-use rayon::prelude::*;
-use rkyv::{Archive, Deserialize, Serialize};
+use rkyv::{rancor, util::AlignedVec, Archive, Deserialize, Serialize};
+use rusqlite::{limits::Limit, Connection, OpenFlags};
+use tempfile::NamedTempFile;
+
+use crate::error::Error;
+
+use super::encoding::iter_mainline_move_bytes;
 
 const MAGIC: &[u8; 4] = b"ECSI";
-const VERSION: u32 = 4;
-const HEADER_SIZE: usize = 8;
+const LEGACY_VERSION: u32 = 4;
+const VERSION: u32 = 5;
+const MAX_ARCHIVE_BYTES: usize = 8 * 1024 * 1024;
+const TARGET_BATCH_BYTES: usize = 2 * 1024 * 1024;
+const BATCH_ROWS: usize = 16_384;
 
-fn verify_header(header: &[u8]) -> io::Result<()> {
-    if header.len() < HEADER_SIZE {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "File too small for header",
-        ));
+fn invalid_data(message: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(super) struct DatabaseStamp([u64; 4]);
+
+impl DatabaseStamp {
+    pub(super) fn read(database: &Path) -> io::Result<Self> {
+        fn file_stamp(path: &Path) -> io::Result<[u64; 2]> {
+            let metadata = fs::metadata(path)?;
+            let modified = metadata
+                .modified()?
+                .duration_since(UNIX_EPOCH)
+                .map_err(io::Error::other)?;
+            let nanos = u64::try_from(modified.as_nanos()).map_err(io::Error::other)?;
+            Ok([metadata.len(), nanos])
+        }
+
+        let [size, modified] = file_stamp(database)?;
+        let mut wal = database.as_os_str().to_owned();
+        wal.push("-wal");
+        let [wal_size, wal_modified] = match file_stamp(Path::new(&wal)) {
+            Ok([0, _]) => [0, 0],
+            Ok(stamp) => stamp,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => [0, 0],
+            Err(error) => return Err(error),
+        };
+        Ok(Self([size, modified, wal_size, wal_modified]))
     }
-
-    if &header[0..4] != MAGIC {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "Invalid magic bytes",
-        ));
-    }
-
-    let version = u32::from_le_bytes(header[4..8].try_into().unwrap());
-    if version != VERSION {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("Unsupported version: {} (expected {})", version, VERSION),
-        ));
-    }
-
-    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Archive, Serialize, Deserialize)]
@@ -90,52 +103,8 @@ pub struct SearchGameEntry {
 }
 
 #[derive(Archive, Serialize, Deserialize)]
-pub struct SearchIndex {
-    pub entries: Vec<SearchGameEntry>,
-}
-
-impl SearchIndex {
-    pub fn new() -> Self {
-        Self {
-            entries: Vec::new(),
-        }
-    }
-
-    pub fn with_capacity(capacity: usize) -> Self {
-        Self {
-            entries: Vec::with_capacity(capacity),
-        }
-    }
-
-    pub fn push(&mut self, entry: SearchGameEntry) {
-        self.entries.push(entry);
-    }
-
-    pub fn write_to<P: AsRef<Path>>(&self, path: P) -> io::Result<()> {
-        let file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(path)?;
-
-        let mut writer = BufWriter::new(file);
-
-        writer.write_all(MAGIC)?;
-        writer.write_all(&VERSION.to_le_bytes())?;
-
-        let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(self).map_err(|e| {
-            io::Error::other(format!("Serialization error: {}", e))
-        })?;
-
-        writer.write_all(&bytes)?;
-        writer.flush()
-    }
-}
-
-impl Default for SearchIndex {
-    fn default() -> Self {
-        Self::new()
-    }
+struct SearchIndex {
+    entries: Vec<SearchGameEntry>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -211,279 +180,338 @@ impl SearchGameEntry {
     }
 }
 
-#[derive(Clone)]
-pub struct MmapSearchIndex {
-    #[allow(dead_code)] // mmap must be kept alive to back the archived reference
-    mmap: Arc<Mmap>,
-    archived: &'static ArchivedSearchIndex,
+impl SearchGameEntry {
+    fn size(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self.moves.len()
+            + self.date.as_ref().map_or(0, String::len)
+            + self.fen.as_ref().map_or(0, String::len)
+    }
 }
 
-unsafe impl Send for MmapSearchIndex {}
-unsafe impl Sync for MmapSearchIndex {}
+fn archive(bytes: &[u8]) -> io::Result<&ArchivedSearchIndex> {
+    rkyv::access::<ArchivedSearchIndex, rancor::Error>(bytes)
+        .map_err(|_| invalid_data("Invalid search index archive"))
+}
 
-impl MmapSearchIndex {
-    pub fn open<P: AsRef<Path>>(path: P) -> io::Result<Self> {
-        let file = File::open(path)?;
-        let mmap = unsafe { Mmap::map(&file)? };
+fn read_u32(reader: &mut impl Read) -> io::Result<u32> {
+    let mut bytes = [0; 4];
+    reader.read_exact(&mut bytes)?;
+    Ok(u32::from_le_bytes(bytes))
+}
 
-        verify_header(&mmap)?;
+fn read_u64(reader: &mut impl Read) -> io::Result<u64> {
+    let mut bytes = [0; 8];
+    reader.read_exact(&mut bytes)?;
+    Ok(u64::from_le_bytes(bytes))
+}
 
-        let mmap = Arc::new(mmap);
+/// The reader retains one aligned archive. Its size is independent of the number of games.
+pub(super) struct IndexReader {
+    reader: BufReader<File>,
+    buffer: AlignedVec,
+    legacy: bool,
+    remaining: usize,
+    pub(super) total: usize,
+}
 
-        let archived_bytes = &mmap[HEADER_SIZE..];
-        let archived = unsafe { rkyv::access_unchecked::<ArchivedSearchIndex>(archived_bytes) };
-
-        let archived: &'static ArchivedSearchIndex = unsafe { std::mem::transmute(archived) };
-
-        Ok(Self { mmap, archived })
-    }
-
-    #[inline]
-    pub fn len(&self) -> usize {
-        self.archived.entries.len()
-    }
-
-    #[inline]
-    #[allow(dead_code)]
-    pub fn is_empty(&self) -> bool {
-        self.archived.entries.is_empty()
-    }
-
-    #[inline]
-    #[allow(dead_code)]
-    pub fn get_entry_ref(&self, index: usize) -> Option<SearchGameEntryRef<'_>> {
-        self.archived.entries.get(index).map(SearchGameEntryRef::from)
-    }
-
-    #[allow(dead_code)]
-    pub fn iter(&self) -> impl ExactSizeIterator {
-        self.archived.entries.iter().map(SearchGameEntryRef::from)
-    }
-
-    pub fn par_iter(&self) -> impl ParallelIterator<Item = SearchGameEntryRef<'_>> + '_ {
-        self.archived
-            .entries
-            .par_iter()
-            .map(SearchGameEntryRef::from)
-    }
-
-    pub fn is_valid<P: AsRef<Path>>(path: P) -> bool {
-        let path = path.as_ref();
-        if !path.exists() {
-            return false;
-        }
-
-        let Ok(file) = File::open(path) else {
-            return false;
-        };
-
-        let mut header = [0u8; HEADER_SIZE];
+impl IndexReader {
+    pub(super) fn open(database: &Path, stamp: DatabaseStamp) -> io::Result<Self> {
+        let file = File::open(get_index_path(database))?;
+        let metadata = file.metadata()?;
         let mut reader = BufReader::new(file);
-        if reader.read_exact(&mut header).is_err() {
-            return false;
+        let mut magic = [0; 4];
+        reader.read_exact(&mut magic)?;
+        if &magic != MAGIC {
+            return Err(invalid_data("Unrecognized search index"));
         }
 
-        verify_header(&header).is_ok()
+        let mut buffer = AlignedVec::new();
+        let (legacy, total) = match read_u32(&mut reader)? {
+            VERSION => {
+                for expected in stamp.0 {
+                    if read_u64(&mut reader)? != expected {
+                        return Err(invalid_data("Reference database changed"));
+                    }
+                }
+                let len = usize::try_from(read_u64(&mut reader)?)
+                    .map_err(|_| invalid_data("Invalid search index game count"))?;
+                (false, len)
+            }
+            LEGACY_VERSION
+                if metadata.len() <= MAX_ARCHIVE_BYTES as u64 + 8
+                    && stamp.0[2] == 0
+                    && metadata.modified()? >= fs::metadata(database)?.modified()? =>
+            {
+                // Reuse small legacy indexes. Large monolithic indexes are rebuilt incrementally.
+                buffer.resize((metadata.len() - 8) as usize, 0);
+                reader.read_exact(&mut buffer)?;
+                (true, archive(&buffer)?.entries.len())
+            }
+            _ => return Err(invalid_data("Search index needs rebuilding")),
+        };
+
+        Ok(Self {
+            reader,
+            buffer,
+            legacy,
+            remaining: total,
+            total,
+        })
     }
 
-    #[allow(dead_code)]
-    pub fn is_up_to_date<P: AsRef<Path>>(db_path: P) -> bool {
-        let db_path = db_path.as_ref();
-        let index_path = get_index_path(db_path);
-
-        if !Self::is_valid(&index_path) {
-            return false;
+    pub(super) fn next_batch(&mut self) -> io::Result<Option<&[ArchivedSearchGameEntry]>> {
+        if self.remaining == 0 {
+            if !self.reader.fill_buf()?.is_empty() {
+                return Err(invalid_data("Unexpected trailing search index data"));
+            }
+            return Ok(None);
         }
 
-        let Ok(db_meta) = std::fs::metadata(db_path) else {
-            return false;
-        };
-        let Ok(index_meta) = std::fs::metadata(&index_path) else {
-            return false;
-        };
+        if !self.legacy {
+            let bytes = read_u32(&mut self.reader)? as usize;
+            if bytes == 0 || bytes > MAX_ARCHIVE_BYTES {
+                return Err(invalid_data("Invalid search index block size"));
+            }
+            self.buffer.resize(bytes, 0);
+            self.reader.read_exact(&mut self.buffer)?;
+        }
 
-        let Ok(db_modified) = db_meta.modified() else {
-            return false;
-        };
-        let Ok(index_modified) = index_meta.modified() else {
-            return false;
-        };
-
-        index_modified >= db_modified
+        let entries = archive(&self.buffer)?.entries.as_slice();
+        if entries.is_empty() || entries.len() > self.remaining {
+            return Err(invalid_data("Invalid search index block game count"));
+        }
+        self.remaining -= entries.len();
+        Ok(Some(entries))
     }
 }
 
-pub fn get_index_path(db_path: &Path) -> PathBuf {
+fn write_batch(writer: &mut impl Write, index: &mut SearchIndex) -> io::Result<()> {
+    if index.entries.is_empty() {
+        return Ok(());
+    }
+    let bytes = rkyv::to_bytes::<rancor::Error>(index).map_err(io::Error::other)?;
+    if bytes.len() > MAX_ARCHIVE_BYTES {
+        return Err(invalid_data(
+            "A game is too large for the position search index",
+        ));
+    }
+    writer.write_all(&(bytes.len() as u32).to_le_bytes())?;
+    writer.write_all(&bytes)?;
+    index.entries.clear();
+    Ok(())
+}
+
+fn sqlite_error(error: impl std::error::Error + Send + Sync + 'static) -> Error {
+    io::Error::other(error).into()
+}
+
+pub(super) fn generate(
+    database: &Path,
+    stamp: DatabaseStamp,
+    mut progress: impl FnMut(usize, usize),
+) -> Result<(), Error> {
+    let mut db = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(sqlite_error)?;
+    db.set_limit(Limit::SQLITE_LIMIT_LENGTH, MAX_ARCHIVE_BYTES as i32);
+    db.execute_batch("PRAGMA cache_size = -8192; PRAGMA mmap_size = 0;")
+        .map_err(sqlite_error)?;
+    let transaction = db.transaction().map_err(sqlite_error)?;
+    let total: usize = transaction
+        .query_row("SELECT COUNT(*) FROM Games", [], |row| row.get::<_, i64>(0))
+        .map_err(sqlite_error)? as usize;
+    progress(0, total);
+
+    let index_path = get_index_path(database);
+    let directory = index_path
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    // Keep the previous index intact until the complete replacement can be published.
+    let mut temporary = NamedTempFile::new_in(directory)?;
+    {
+        let mut writer = BufWriter::new(temporary.as_file_mut());
+        writer.write_all(MAGIC)?;
+        writer.write_all(&VERSION.to_le_bytes())?;
+        for component in stamp.0 {
+            writer.write_all(&component.to_le_bytes())?;
+        }
+        writer.write_all(&(total as u64).to_le_bytes())?;
+
+        let mut query = transaction
+            .prepare(
+                "SELECT ID, WhiteID, BlackID, Date, Result, Moves, FEN, PawnHome,
+                    WhiteMaterial, BlackMaterial, WhiteElo, BlackElo FROM Games ORDER BY ID",
+            )
+            .map_err(sqlite_error)?;
+        let mut rows = query.query([]).map_err(sqlite_error)?;
+        let mut index = SearchIndex {
+            entries: Vec::new(),
+        };
+        index
+            .entries
+            .try_reserve_exact(BATCH_ROWS)
+            .map_err(io::Error::other)?;
+        let mut bytes = 0;
+        let mut count = 0;
+        while let Some(row) = rows.next().map_err(sqlite_error)? {
+            let blob = row.get_ref(5).map_err(sqlite_error)?;
+            let blob = blob.as_blob().map_err(sqlite_error)?;
+            // Position searches only use main lines. Comments, NAGs and variations remain in SQLite.
+            let mut moves = Vec::new();
+            moves
+                .try_reserve_exact(blob.len().min(128))
+                .map_err(io::Error::other)?;
+            for byte in iter_mainline_move_bytes(blob) {
+                if moves.len() == moves.capacity() {
+                    moves.try_reserve(1).map_err(io::Error::other)?;
+                }
+                moves.push(byte);
+            }
+            let entry = SearchGameEntry::from_game_data(
+                row.get(0).map_err(sqlite_error)?,
+                row.get(1).map_err(sqlite_error)?,
+                row.get(2).map_err(sqlite_error)?,
+                row.get(3).map_err(sqlite_error)?,
+                row.get(4).map_err(sqlite_error)?,
+                moves,
+                row.get(6).map_err(sqlite_error)?,
+                row.get(7).map_err(sqlite_error)?,
+                row.get(8).map_err(sqlite_error)?,
+                row.get(9).map_err(sqlite_error)?,
+                row.get(10).map_err(sqlite_error)?,
+                row.get(11).map_err(sqlite_error)?,
+            );
+            if bytes + entry.size() > TARGET_BATCH_BYTES || index.entries.len() == BATCH_ROWS {
+                write_batch(&mut writer, &mut index)?;
+                progress(count, total);
+                bytes = 0;
+            }
+            bytes += entry.size();
+            index.entries.push(entry);
+            count += 1;
+        }
+        write_batch(&mut writer, &mut index)?;
+        writer.flush()?;
+        if count != total {
+            return Err(invalid_data("Reference database changed while indexing").into());
+        }
+    }
+    temporary.as_file().sync_all()?;
+    if DatabaseStamp::read(database)? != stamp {
+        return Err(invalid_data("Reference database changed while indexing. Try again.").into());
+    }
+    temporary
+        .persist(&index_path)
+        .map_err(|error| error.error)?;
+    progress(total, total);
+    Ok(())
+}
+
+pub(super) fn get_index_path(db_path: &Path) -> PathBuf {
     db_path.with_extension("ecsi")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tempfile::tempdir;
 
-    #[test]
-    fn test_roundtrip() {
-        let dir = tempdir().unwrap();
-        let path = dir.path().join("test.ecsi");
-
-        // Create test entries
-        let entries = vec![
-            SearchGameEntry {
-                id: 1,
-                white_id: 100,
-                black_id: 200,
-                date: Some("2024.01.15".to_string()),
-                result: GameResult::WhiteWin,
-                pawn_home: 0xFFFF,
-                white_material: 39,
-                black_material: 39,
-                white_elo: 2700,
-                black_elo: 2650,
-                fen: None,
-                moves: vec![12, 12, 9, 9], // e4 e5 Nf3 Nc6
-            },
-            SearchGameEntry {
-                id: 2,
-                white_id: 150,
-                black_id: 250,
-                date: None,
-                result: GameResult::Draw,
-                pawn_home: 0xF0F0,
-                white_material: 30,
-                black_material: 28,
-                white_elo: 0,
-                black_elo: 2400,
-                fen: Some(
-                    "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2".to_string(),
-                ),
-                moves: vec![15, 10],
-            },
-        ];
-
-        // Write
-        let index = SearchIndex { entries: entries.clone() };
-        index.write_to(&path).unwrap();
-
-        // Verify valid
-        assert!(MmapSearchIndex::is_valid(&path));
-
-        // Read back using mmap
-        let index = MmapSearchIndex::open(&path).unwrap();
-        assert_eq!(index.len(), entries.len());
-
-        for (i, original) in entries.iter().enumerate() {
-            let loaded = index.get_entry_ref(i).unwrap();
-            assert_eq!(loaded.id, original.id);
-            assert_eq!(loaded.white_id, original.white_id);
-            assert_eq!(loaded.black_id, original.black_id);
-            assert_eq!(loaded.result, original.result);
-            assert_eq!(loaded.pawn_home, original.pawn_home);
-            assert_eq!(loaded.white_material, original.white_material);
-            assert_eq!(loaded.black_material, original.black_material);
-            assert_eq!(loaded.fen, original.fen.as_deref());
-            assert_eq!(loaded.moves, original.moves);
-        }
-
-        // Test iterator
-        let loaded_vec: Vec<_> = index.iter().collect();
-        assert_eq!(loaded_vec.len(), entries.len());
+    fn create_database(path: &Path, count: usize) {
+        let db = Connection::open(path).unwrap();
+        db.execute_batch(include_str!("create.sql")).unwrap();
+        db.execute(
+            "WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM ids WHERE n < ?1)
+             INSERT INTO Games (ID, WhiteID, BlackID, Date, Result, Moves, PawnHome, WhiteMaterial, BlackMaterial)
+             SELECT n, 0, 0, '2024.12.01', '1-0', x'0cfd0300616263ff01fe0c', 65535, 39, 39 FROM ids",
+            [count],
+        ).unwrap();
     }
 
     #[test]
-    fn test_game_result_encoding() {
-        assert_eq!(GameResult::from_str(Some("1-0")), GameResult::WhiteWin);
-        assert_eq!(GameResult::from_str(Some("0-1")), GameResult::BlackWin);
-        assert_eq!(GameResult::from_str(Some("1/2-1/2")), GameResult::Draw);
-        assert_eq!(GameResult::from_str(Some("*")), GameResult::Other);
-        assert_eq!(GameResult::from_str(None), GameResult::None);
+    fn builds_and_reuses_an_incremental_index() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("large.db3");
+        create_database(&file, BATCH_ROWS + 1);
+        let stamp = DatabaseStamp::read(&file).unwrap();
+        let mut progress = vec![];
+        generate(&file, stamp, |count, total| progress.push((count, total))).unwrap();
+        assert_eq!(progress.first(), Some(&(0, BATCH_ROWS + 1)));
+        assert_eq!(progress.last(), Some(&(BATCH_ROWS + 1, BATCH_ROWS + 1)));
 
-        assert_eq!(GameResult::WhiteWin.to_str(), Some("1-0"));
-        assert_eq!(GameResult::BlackWin.to_str(), Some("0-1"));
-        assert_eq!(GameResult::Draw.to_str(), Some("1/2-1/2"));
-        assert_eq!(GameResult::None.to_str(), None);
+        let mut reader = IndexReader::open(&file, stamp).unwrap();
+        assert_eq!(reader.total, BATCH_ROWS + 1);
+        let mut count = 0;
+        let mut batches = 0;
+        while let Some(entries) = reader.next_batch().unwrap() {
+            assert!(entries.len() <= BATCH_ROWS);
+            batches += 1;
+            for entry in entries {
+                count += 1;
+                let entry = SearchGameEntryRef::from(entry);
+                assert_eq!(entry.id, count as i32);
+                assert_eq!(entry.date, Some("2024.12.01"));
+                assert_eq!(entry.moves, [12, 12]);
+                assert_eq!(entry.result, GameResult::WhiteWin);
+            }
+        }
+        assert!(batches > 1);
+        assert_eq!(count, BATCH_ROWS + 1);
+        assert!(IndexReader::open(&file, DatabaseStamp([0; 4])).is_err());
     }
 
     #[test]
-    fn test_large_index() {
-        let dir = tempdir().unwrap();
-        let path = dir.path().join("large.ecsi");
-
-        let results = [
-            GameResult::None,
-            GameResult::WhiteWin,
-            GameResult::BlackWin,
-            GameResult::Draw,
-            GameResult::Other,
-        ];
-
-        // Create many entries
-        let mut index = SearchIndex::with_capacity(1000);
-        for i in 0..1000 {
-            index.push(SearchGameEntry {
-                id: i,
-                white_id: i * 2,
-                black_id: i * 2 + 1,
-                date: if i % 2 == 0 {
-                    Some("2024.01.15".to_string())
-                } else {
-                    None
-                },
-                result: results[(i % 5) as usize],
-                pawn_home: 0xFFFF,
-                white_material: 39,
-                black_material: 39,
-                white_elo: 2000 + (i % 800) as i16,
-                black_elo: 1900 + (i % 700) as i16,
-                fen: if i % 3 == 0 {
-                    Some("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1".to_string())
-                } else {
-                    None
-                },
-                moves: vec![12, 12, 9, 9],
-            });
-        }
-        index.write_to(&path).unwrap();
-
-        // Load with mmap
-        let index = MmapSearchIndex::open(&path).unwrap();
-        assert_eq!(index.len(), 1000);
-
-        // Verify random access
-        let entry = index.get_entry_ref(500).unwrap();
-        assert_eq!(entry.id, 500);
-        assert_eq!(entry.white_id, 1000);
-        assert_eq!(entry.black_id, 1001);
+    fn small_legacy_indexes_remain_readable() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("legacy.db3");
+        File::create(&file).unwrap();
+        let index = SearchIndex {
+            entries: vec![SearchGameEntry::from_game_data(
+                5,
+                1,
+                2,
+                None,
+                Some("1/2-1/2".into()),
+                vec![12, 12],
+                None,
+                0,
+                39,
+                39,
+                None,
+                None,
+            )],
+        };
+        let bytes = rkyv::to_bytes::<rancor::Error>(&index).unwrap();
+        let mut file_out = File::create(get_index_path(&file)).unwrap();
+        file_out.write_all(MAGIC).unwrap();
+        file_out.write_all(&LEGACY_VERSION.to_le_bytes()).unwrap();
+        file_out.write_all(&bytes).unwrap();
+        drop(file_out);
+        let mut reader = IndexReader::open(&file, DatabaseStamp::read(&file).unwrap()).unwrap();
+        let batch = reader.next_batch().unwrap().unwrap();
+        assert_eq!(SearchGameEntryRef::from(&batch[0]).id, 5);
+        assert!(reader.next_batch().unwrap().is_none());
     }
 
     #[test]
-    fn test_parallel_iteration() {
-        let dir = tempdir().unwrap();
-        let path = dir.path().join("parallel.ecsi");
+    fn rejects_truncated_or_excessive_blocks() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("truncated.db3");
+        create_database(&file, 1);
+        let stamp = DatabaseStamp::read(&file).unwrap();
+        generate(&file, stamp, |_, _| {}).unwrap();
+        let original = fs::read(get_index_path(&file)).unwrap();
+        fs::write(get_index_path(&file), &original[..original.len() - 1]).unwrap();
+        assert!(IndexReader::open(&file, stamp)
+            .unwrap()
+            .next_batch()
+            .is_err());
 
-        let mut index = SearchIndex::with_capacity(100);
-        for i in 0..100 {
-            index.push(SearchGameEntry {
-                id: i,
-                white_id: i,
-                black_id: i,
-                date: None,
-                result: GameResult::None,
-                pawn_home: 0,
-                white_material: 0,
-                black_material: 0,
-                white_elo: 0,
-                black_elo: 0,
-                fen: None,
-                moves: vec![],
-            });
-        }
-        index.write_to(&path).unwrap();
-
-        let mmap_index = MmapSearchIndex::open(&path).unwrap();
-
-        // Test parallel iteration
-        let sum: i32 = mmap_index.par_iter().map(|e| e.id).sum();
-        assert_eq!(sum, (0..100i32).sum::<i32>());
+        let mut invalid = original;
+        invalid[48..52].copy_from_slice(&u32::MAX.to_le_bytes());
+        fs::write(get_index_path(&file), invalid).unwrap();
+        assert!(IndexReader::open(&file, stamp)
+            .unwrap()
+            .next_batch()
+            .is_err());
     }
 }

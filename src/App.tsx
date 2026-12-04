@@ -24,7 +24,6 @@ import {
   fontSizeAtom,
   pieceSetAtom,
   primaryColorAtom,
-  referenceDbAtom,
   spellCheckAtom,
   storedDatabasesDirAtom,
   storedDocumentDirAtom,
@@ -112,16 +111,6 @@ declare module "@tanstack/react-router" {
   }
 }
 
-const preloadReferenceDb = async (store: ReturnType<typeof getDefaultStore>) => {
-  const referenceDb = store.get(referenceDbAtom);
-  if (referenceDb) {
-    info(`Preloading reference database: ${referenceDb}`);
-    commands.preloadReferenceDb(referenceDb).catch((e: unknown) => {
-      info(`Failed to preload reference database: ${e}`);
-    });
-  }
-};
-
 function useAppStartup() {
   const initialized = useRef(false);
   const [, setTabs] = useAtom(tabsAtom);
@@ -139,8 +128,6 @@ function useAppStartup() {
       const detach = await attachConsole();
       info("React app started successfully");
 
-      const store = getDefaultStore();
-
       try {
         const matches = await getMatches();
         if (matches.args.file.occurrences > 0) {
@@ -153,8 +140,6 @@ function useAppStartup() {
       } catch (e) {
         warn(`Failed to parse CLI args: ${e}`);
       }
-
-      await preloadReferenceDb(store);
 
       return detach;
     };

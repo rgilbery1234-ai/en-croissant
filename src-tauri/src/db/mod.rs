@@ -54,14 +54,15 @@ use tauri_specta::Event as _;
 use self::encoding::{
     encode_comment, encode_move, encode_nag, VARIATION_END_MARKER, VARIATION_START_MARKER,
 };
-pub use self::search_index::{get_index_path, MmapSearchIndex, SearchGameEntry, SearchIndex};
+use self::search_index::get_index_path;
 
 pub use self::models::NormalizedGame;
 pub use self::models::Puzzle;
 pub use self::schema::puzzle_themes;
 pub use self::schema::puzzles;
 pub use self::schema::themes;
-pub use self::search::{is_position_in_db, search_position, PositionQueryJs, PositionStats};
+pub use self::search::{cancel_position_search, is_position_in_db, search_position, PositionQueryJs};
+pub(crate) use self::search::SearchState;
 
 const DATABASE_VERSION: &str = "1.0.0";
 
@@ -609,88 +610,6 @@ pub async fn convert_pgn(
             .execute(db)?;
     }
 
-    Ok(())
-}
-
-pub fn generate_search_index(
-    db_path: &Path,
-    state: &tauri::State<'_, AppState>,
-) -> Result<(), Error> {
-    let db = &mut get_db_or_create(
-        state,
-        db_path.to_str().unwrap(),
-        ConnectionOptions::default(),
-    )?;
-    let index_path = get_index_path(db_path);
-
-    info!("Generating search index at {:?}", index_path);
-    let start = Instant::now();
-
-    let games: Vec<(
-        i32,
-        i32,
-        i32,
-        Option<String>,
-        Option<String>,
-        Vec<u8>,
-        Option<String>,
-        i32,
-        i32,
-        i32,
-        Option<i32>,
-        Option<i32>,
-    )> = games::table
-        .select((
-            games::id,
-            games::white_id,
-            games::black_id,
-            games::date,
-            games::result,
-            games::moves,
-            games::fen,
-            games::pawn_home,
-            games::white_material,
-            games::black_material,
-            games::white_elo,
-            games::black_elo,
-        ))
-        .load(db)?;
-
-    let mut writer = SearchIndex::with_capacity(games.len());
-    for (
-        id,
-        white_id,
-        black_id,
-        date,
-        result,
-        moves,
-        fen,
-        pawn_home,
-        white_material,
-        black_material,
-        white_elo,
-        black_elo,
-    ) in games
-    {
-        let entry = SearchGameEntry::from_game_data(
-            id,
-            white_id,
-            black_id,
-            date,
-            result,
-            moves,
-            fen,
-            pawn_home,
-            white_material,
-            black_material,
-            white_elo,
-            black_elo,
-        );
-        writer.push(entry);
-    }
-    writer.write_to(&index_path)?;
-
-    info!("Search index generated in {:?}", start.elapsed());
     Ok(())
 }
 
@@ -1539,7 +1458,11 @@ pub async fn delete_database(
 
     // delete file
     remove_file(path_str)?;
-    remove_file(get_index_path(&PathBuf::from(path_str)))?;
+    state.database_search.clear_cache();
+    match remove_file(get_index_path(&file)) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
+        _ => {}
+    }
     Ok(())
 }
 
@@ -1898,38 +1821,7 @@ pub async fn merge_players(
 #[tauri::command]
 #[specta::specta]
 pub fn clear_games(state: tauri::State<'_, AppState>) {
-    let mut state = state.db_cache.lock().unwrap();
-    *state = None;
-}
-
-#[tauri::command]
-#[specta::specta]
-pub async fn preload_reference_db(
-    file: PathBuf,
-    state: tauri::State<'_, AppState>,
-) -> Result<(), Error> {
-    let index_path = get_index_path(&file);
-
-    if !MmapSearchIndex::is_valid(&index_path) {
-        info!("Search index not found for reference database, generating...");
-        generate_search_index(&file, &state)?;
-    }
-
-    let mut cache = state.db_cache.lock().unwrap();
-    if cache.is_none() {
-        info!("Preloading reference database from {:?}", index_path);
-        match MmapSearchIndex::open(&index_path) {
-            Ok(index) => {
-                info!("Preloaded reference database with {} games", index.len());
-                *cache = Some(index);
-            }
-            Err(e) => {
-                return Err(Error::from(e));
-            }
-        }
-    }
-
-    Ok(())
+    state.database_search.clear_cache();
 }
 
 #[cfg(test)]
