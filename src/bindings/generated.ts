@@ -342,9 +342,9 @@ async getGames(file: string, query: GameQuery) : Promise<Result<QueryResponse<No
     else return { status: "error", error: e  as any };
 }
 },
-async searchPosition(file: string, query: GameQuery, tabId: string, requestId: string | null, includeGames: boolean | null) : Promise<Result<[PositionStats[], NormalizedGame[]], string>> {
+async searchPosition(file: string, query: GameQuery, tabId: string, requestId: string | null, includeGames: boolean | null, background: boolean | null) : Promise<Result<[PositionStats[], NormalizedGame[]], string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("search_position", { file, query, tabId, requestId, includeGames }) };
+    return { status: "ok", data: await TAURI_INVOKE("search_position", { file, query, tabId, requestId, includeGames, background }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };

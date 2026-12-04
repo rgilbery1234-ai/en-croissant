@@ -3,7 +3,8 @@ use log::info;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use shakmaty::{
-    fen::Fen, san::SanPlus, Bitboard, ByColor, CastlingMode, Chess, FromSetup, Position, Setup,
+    fen::Fen, san::SanPlus, Bitboard, ByColor, CastlingMode, Chess, EnPassantMode, FromSetup, Move,
+    Position, Setup,
 };
 use specta::Type;
 use std::{
@@ -12,7 +13,7 @@ use std::{
     io,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc, Mutex, OnceLock,
     },
     time::{Duration, Instant},
@@ -34,7 +35,10 @@ use crate::{
     AppState,
 };
 
-use super::GameQuery;
+use super::{
+    search_cache::{DiskSearchCache, SearchCache, SearchKey, SearchSummary},
+    GameQuery,
+};
 
 #[derive(Debug, Hash, PartialEq, Eq, Clone)]
 pub struct ExactData {
@@ -97,11 +101,22 @@ fn convert_position_query(query: &PositionQueryJs) -> Result<PositionQuery, Erro
 }
 
 impl PositionQuery {
+    fn identity(&self) -> (&'static str, String) {
+        let (kind, mut setup) = match self {
+            Self::Exact(data) => (
+                "exact",
+                data.position.clone().into_setup(EnPassantMode::Legal),
+            ),
+            Self::Partial(data) => ("partial", data.piece_positions.clone()),
+        };
+        setup.halfmoves = 0;
+        setup.fullmoves = std::num::NonZeroU32::MIN;
+        (kind, Fen::from_setup(setup).to_string())
+    }
+
     fn matches(&self, position: &Chess) -> bool {
         match self {
-            PositionQuery::Exact(ref data) => {
-                data.position.turn() == position.turn() && data.position.board() == position.board()
-            }
+            PositionQuery::Exact(ref data) => &data.position == position,
             PositionQuery::Partial(ref data) => {
                 let query_board = &data.piece_positions.board;
                 let tested_board = position.board();
@@ -174,7 +189,7 @@ fn get_move_after_match(
     fen: Option<&str>,
     query: &PositionQuery,
 ) -> Result<Option<Continuation>, Error> {
-    let mut chess = if let Some(fen) = fen {
+    let chess = if let Some(fen) = fen {
         let setup = Fen::from_ascii(fen.as_bytes())?.into_setup();
         let castling_mode = CastlingMode::detect(&setup);
         Chess::from_setup(setup, castling_mode)?
@@ -182,19 +197,28 @@ fn get_move_after_match(
         Chess::default()
     };
 
-    let mut mainline = iter_mainline_move_bytes(move_blob);
+    Ok(replay_position(
+        chess,
+        iter_mainline_move_bytes(move_blob),
+        query,
+    ))
+}
+
+fn replay_position(
+    mut chess: Chess,
+    mut mainline: impl Iterator<Item = u8>,
+    query: &PositionQuery,
+) -> Option<Continuation> {
     loop {
         if query.matches(&chess) {
-            return Ok(match mainline.next() {
+            return match mainline.next() {
                 Some(byte) => decode_move(byte, &chess)
                     .map(|next| Continuation::Move(SanPlus::from_move(chess, &next))),
                 None => Some(Continuation::End),
-            });
+            };
         }
 
-        let Some(next) = mainline.next().and_then(|byte| decode_move(byte, &chess)) else {
-            return Ok(None);
-        };
+        let next = mainline.next().and_then(|byte| decode_move(byte, &chess))?;
         chess.play_unchecked(&next);
         let irreversible =
             next.is_capture() || next.role() == shakmaty::Role::Pawn || next.is_promotion();
@@ -204,29 +228,72 @@ fn get_move_after_match(
                 get_pawn_home(chess.board()),
             )
         {
-            return Ok(None);
+            return None;
         }
+    }
+}
+
+struct OpeningPrefix {
+    position: Chess,
+    pawn_home: u16,
+    material: MaterialCount,
+    children: Vec<(Move, OpeningPrefix)>,
+}
+
+impl OpeningPrefix {
+    fn new(position: Chess, depth: u8) -> Self {
+        let children = if depth == 0 {
+            vec![]
+        } else {
+            position
+                .legal_moves()
+                .into_iter()
+                .map(|next| {
+                    let mut child = position.clone();
+                    child.play_unchecked(&next);
+                    (next, Self::new(child, depth - 1))
+                })
+                .collect()
+        };
+        Self {
+            pawn_home: get_pawn_home(position.board()),
+            material: get_material_count(position.board()),
+            position,
+            children,
+        }
+    }
+
+    fn continuation(
+        &self,
+        mut moves: impl Iterator<Item = u8>,
+        query: &PositionQuery,
+    ) -> Option<Continuation> {
+        let mut node = self;
+        while !node.children.is_empty() {
+            if query.matches(&node.position) {
+                return match moves.next() {
+                    Some(byte) => node.children.get(usize::from(byte)).map(|(next, _)| {
+                        Continuation::Move(SanPlus::from_move(node.position.clone(), next))
+                    }),
+                    None => Some(Continuation::End),
+                };
+            }
+            node = &node.children.get(usize::from(moves.next()?))?.1;
+            if !query.is_reachable_by(&node.material, node.pawn_home) {
+                return None;
+            }
+        }
+        replay_position(node.position.clone(), moves, query)
     }
 }
 
 struct PositionFilter {
     query: PositionQuery,
-    first_moves: Option<Vec<Continuation>>,
 }
 
 impl PositionFilter {
     fn new(query: PositionQuery) -> Self {
-        let initial = Chess::default();
-        // The initial-position query is common in Build and the database explorer.
-        // Standard games can use the same first-move table without replaying the board.
-        let first_moves = query.matches(&initial).then(|| {
-            initial
-                .legal_moves()
-                .iter()
-                .map(|next| Continuation::Move(SanPlus::from_move(initial.clone(), next)))
-                .collect()
-        });
-        Self { query, first_moves }
+        Self { query }
     }
 
     fn continuation(&self, entry: SearchGameEntryRef<'_>) -> Option<Continuation> {
@@ -238,12 +305,12 @@ impl PositionFilter {
             return None;
         }
         if entry.fen.is_none() {
-            if let Some(first_moves) = &self.first_moves {
-                return match iter_mainline_move_bytes(entry.moves).next() {
-                    Some(byte) => first_moves.get(byte as usize).cloned(),
-                    None => Some(Continuation::End),
-                };
-            }
+            // Move bytes index legal moves. Reuse their first two levels for standard
+            // starts without changing the index or assuming a single move order.
+            static PREFIX: OnceLock<OpeningPrefix> = OnceLock::new();
+            return PREFIX
+                .get_or_init(|| OpeningPrefix::new(Chess::default(), 2))
+                .continuation(iter_mainline_move_bytes(entry.moves), &self.query);
         }
         get_move_after_match(entry.moves, entry.fen, &self.query)
             .ok()
@@ -295,61 +362,6 @@ fn emit_progress(
     );
 }
 
-#[derive(Clone, Eq, PartialEq)]
-struct SearchKey {
-    file: PathBuf,
-    stamp: DatabaseStamp,
-    query: GameQuery,
-}
-
-#[derive(Default)]
-struct SearchSummary {
-    openings: Vec<PositionStats>,
-    ids: Vec<i32>,
-}
-
-#[derive(Default)]
-struct SearchCache {
-    results: VecDeque<(SearchKey, Arc<SearchSummary>, usize)>,
-    bytes: usize,
-}
-
-impl SearchCache {
-    const MAX_RESULTS: usize = 128;
-    const MAX_BYTES: usize = 4 * 1024 * 1024;
-
-    fn get(&mut self, key: &SearchKey) -> Option<Arc<SearchSummary>> {
-        let i = self
-            .results
-            .iter()
-            .position(|(cached, _, _)| cached == key)?;
-        let entry = self.results.remove(i)?;
-        let summary = Arc::clone(&entry.1);
-        self.results.push_back(entry);
-        Some(summary)
-    }
-
-    fn insert(&mut self, key: SearchKey, summary: Arc<SearchSummary>) {
-        let bytes = summary.ids.capacity() * std::mem::size_of::<i32>()
-            + summary.openings.capacity() * std::mem::size_of::<PositionStats>()
-            + summary
-                .openings
-                .iter()
-                .map(|row| row.move_.capacity())
-                .sum::<usize>();
-        if bytes > Self::MAX_BYTES {
-            return;
-        }
-        while self.results.len() == Self::MAX_RESULTS || self.bytes + bytes > Self::MAX_BYTES {
-            if let Some((_, _, evicted)) = self.results.pop_front() {
-                self.bytes -= evicted;
-            }
-        }
-        self.bytes += bytes;
-        self.results.push_back((key, summary, bytes));
-    }
-}
-
 #[derive(Default)]
 struct SearchCancellation {
     cancelled: AtomicBool,
@@ -380,16 +392,24 @@ struct Requests {
 
 pub(crate) struct SearchState {
     gate: Arc<Semaphore>,
+    background_gate: Arc<Semaphore>,
+    foreground: AtomicUsize,
+    foreground_done: Notify,
     requests: Mutex<Requests>,
     cache: Mutex<SearchCache>,
+    disk: OnceLock<Option<Mutex<DiskSearchCache>>>,
 }
 
 impl Default for SearchState {
     fn default() -> Self {
         Self {
             gate: Arc::new(Semaphore::new(1)),
+            background_gate: Arc::new(Semaphore::new(1)),
+            foreground: AtomicUsize::new(0),
+            foreground_done: Notify::new(),
             requests: Mutex::default(),
             cache: Mutex::default(),
+            disk: OnceLock::new(),
         }
     }
 }
@@ -424,6 +444,33 @@ impl SearchState {
     pub(super) fn clear_cache(&self) {
         *self.cache.lock().unwrap() = SearchCache::default();
     }
+
+    fn disk_cache(&self, app: &tauri::AppHandle) -> Option<&Mutex<DiskSearchCache>> {
+        self.disk
+            .get_or_init(|| {
+                let directory = app.path().app_cache_dir().ok()?;
+                std::fs::create_dir_all(&directory).ok()?;
+                DiskSearchCache::open(&directory.join("opening-statistics-v1.sqlite"))
+                    .ok()
+                    .map(Mutex::new)
+            })
+            .as_ref()
+    }
+
+    fn foreground(&self) -> ForegroundSearch<'_> {
+        self.foreground.fetch_add(1, Ordering::SeqCst);
+        ForegroundSearch(self)
+    }
+}
+
+struct ForegroundSearch<'a>(&'a SearchState);
+
+impl Drop for ForegroundSearch<'_> {
+    fn drop(&mut self) {
+        if self.0.foreground.fetch_sub(1, Ordering::SeqCst) == 1 {
+            self.0.foreground_done.notify_waiters();
+        }
+    }
 }
 
 struct SearchRequest {
@@ -434,12 +481,34 @@ struct SearchRequest {
 
 impl SearchRequest {
     async fn wait(&self) -> Result<OwnedSemaphorePermit, Error> {
+        self.acquire(&self.state.gate).await
+    }
+
+    async fn acquire(&self, gate: &Arc<Semaphore>) -> Result<OwnedSemaphorePermit, Error> {
         self.cancellation.check()?;
         tokio::select! {
             _ = self.cancellation.notify.notified() => Err(Error::SearchStopped),
-            permit = self.state.gate.clone().acquire_owned() => {
+            permit = gate.clone().acquire_owned() => {
                 self.cancellation.check()?;
                 permit.map_err(|_| Error::SearchStopped)
+            }
+        }
+    }
+
+    async fn wait_background(&self) -> Result<OwnedSemaphorePermit, Error> {
+        loop {
+            self.cancellation.check()?;
+            let foreground_done = self.state.foreground_done.notified();
+            if self.state.foreground.load(Ordering::SeqCst) != 0 {
+                tokio::select! {
+                    _ = self.cancellation.notify.notified() => return Err(Error::SearchStopped),
+                    _ = foreground_done => {}
+                }
+                continue;
+            }
+            let permit = self.wait().await?;
+            if self.state.foreground.load(Ordering::SeqCst) == 0 {
+                return Ok(permit);
             }
         }
     }
@@ -538,14 +607,16 @@ impl Matches {
         }
     }
 
-    fn record(&mut self, entry: SearchGameEntryRef<'_>, next: Continuation) {
+    fn record(&mut self, entry: SearchGameEntryRef<'_>, next: Continuation, samples: bool) {
         let result = match entry.result {
             GameResult::WhiteWin => 0,
             GameResult::BlackWin => 2,
             _ => 1,
         };
         self.openings.entry(next).or_default()[result] += 1;
-        self.add_game((entry.white_elo.max(entry.black_elo), entry.id));
+        if samples {
+            self.add_game((entry.white_elo.max(entry.black_elo), entry.id));
+        }
     }
 
     fn merge(mut self, other: Self) -> Self {
@@ -561,7 +632,7 @@ impl Matches {
         self
     }
 
-    fn finish(self) -> SearchSummary {
+    fn finish(self, samples: bool) -> SearchSummary {
         SearchSummary {
             openings: self
                 .openings
@@ -576,13 +647,34 @@ impl Matches {
                     black,
                 })
                 .collect(),
-            ids: self
-                .top_games
-                .into_iter()
-                .map(|Reverse((_, id))| id)
-                .collect(),
+            ids: samples.then(|| {
+                self.top_games
+                    .into_iter()
+                    .map(|Reverse((_, id))| id)
+                    .collect()
+            }),
         }
     }
+}
+
+#[derive(Default, Serialize)]
+struct SearchProfile {
+    source: &'static str,
+    lookup_ms: f64,
+    queue_ms: f64,
+    index_ms: f64,
+    read_ms: f64,
+    match_ms: f64,
+    sample_ms: f64,
+    total_ms: f64,
+    stats_json_ms: f64,
+    stats_json_bytes: usize,
+    rows: usize,
+    pauses: usize,
+}
+
+fn elapsed_ms(start: Instant) -> f64 {
+    start.elapsed().as_secs_f64() * 1000.0
 }
 
 fn scan_index(
@@ -590,8 +682,11 @@ fn scan_index(
     filter: &PositionFilter,
     query: &GameQuery,
     cancellation: &SearchCancellation,
+    samples: bool,
+    profile: &mut SearchProfile,
+    mut yield_to_foreground: impl FnMut() -> Result<Option<Arc<SearchSummary>>, Error>,
     mut progress: impl FnMut(usize, usize),
-) -> Result<SearchSummary, Error> {
+) -> Result<Arc<SearchSummary>, Error> {
     let result = query
         .wanted_result
         .as_deref()
@@ -609,9 +704,16 @@ fn scan_index(
     let mut last_update = Instant::now();
     loop {
         cancellation.check()?;
+        if let Some(summary) = yield_to_foreground()? {
+            profile.pauses += 1;
+            return Ok(summary);
+        }
+        let started = Instant::now();
         let Some(batch) = index.next_batch()? else {
             break;
         };
+        profile.read_ms += elapsed_ms(started);
+        let started = Instant::now();
         let found = pool.install(|| {
             batch
                 .par_iter()
@@ -630,7 +732,7 @@ fn scan_index(
                         })
                     {
                         if let Some(next) = filter.continuation(entry) {
-                            matches.record(entry, next);
+                            matches.record(entry, next, samples);
                         }
                     }
                     Ok::<_, Error>(matches)
@@ -638,13 +740,15 @@ fn scan_index(
                 .try_reduce(Matches::default, |left, right| Ok(left.merge(right)))
         })?;
         matches = matches.merge(found);
+        profile.match_ms += elapsed_ms(started);
         processed += batch.len();
+        profile.rows += batch.len();
         if processed == total || last_update.elapsed() >= Duration::from_millis(200) {
             progress(processed, total);
             last_update = Instant::now();
         }
     }
-    Ok(matches.finish())
+    Ok(Arc::new(matches.finish(samples)))
 }
 
 fn sample_games(
@@ -699,88 +803,174 @@ pub async fn search_position(
     tab_id: String,
     request_id: Option<String>,
     include_games: Option<bool>,
+    background: Option<bool>,
     state: tauri::State<'_, AppState>,
 ) -> Result<(Vec<PositionStats>, Vec<NormalizedGame>), Error> {
+    let started = Instant::now();
     let Some(position) = query.position.as_ref() else {
         return Ok((vec![], vec![]));
     };
     let filter = PositionFilter::new(convert_position_query(position)?);
     let request = state.database_search.register(request_id)?;
-    let permit = request.wait().await?;
+    let samples = include_games.unwrap_or(true);
+    let background = background.unwrap_or(false);
     tauri::async_runtime::spawn_blocking(move || {
-        let _permit = permit;
+        let mut profile = SearchProfile::default();
         let state = app.state::<AppState>();
         let cancellation = &request.cancellation;
         cancellation.check()?;
         let stamp = DatabaseStamp::read(&file)?;
-        let key = SearchKey {
-            file: file.clone(),
-            stamp,
-            query,
-        };
-        let cached = state.database_search.cache.lock().unwrap().get(&key);
-        let summary = if let Some(cached) = cached {
-            cached
-        } else {
-            let started = Instant::now();
-            let search = |rebuild| {
-                let mut index = open_index(&file, stamp, &app, &tab_id, rebuild)?;
-                scan_index(
-                    &mut index,
-                    &filter,
-                    &key.query,
-                    cancellation,
-                    |processed, total| {
-                        emit_progress(
-                            &app,
-                            &file,
-                            &tab_id,
-                            SearchPhase::Searching,
-                            processed,
-                            total,
-                        );
-                    },
-                )
-            };
-            let summary = match search(false) {
-                Err(Error::Io(error))
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
-                    ) =>
-                {
-                    cancellation.check()?;
-                    search(true)?
-                }
-                result => result?,
-            };
-            info!("Position search completed in {:.2?}", started.elapsed());
-            if DatabaseStamp::read(&file)? != stamp {
-                return Err(io::Error::other(
-                    "Reference database changed during the search. Try again.",
-                )
-                .into());
-            }
-            let summary = Arc::new(summary);
+        let (kind, fen) = filter.query.identity();
+        let key = SearchKey::new(&file, stamp, kind, fen, &query);
+        let from_memory = || {
             state
                 .database_search
                 .cache
                 .lock()
                 .unwrap()
-                .insert(key, summary.clone());
-            summary
+                .get(&key, samples)
         };
+        let cached = from_memory();
+        let summary = if let Some(summary) = cached {
+            profile.source = "memory";
+            Some(summary)
+        } else {
+            let cached = state
+                .database_search
+                .disk_cache(&app)
+                .and_then(|cache| cache.lock().unwrap().get(&key, samples));
+            profile.source = if cached.is_some() { "disk" } else { "scan" };
+            cached.map(Arc::new)
+        };
+        profile.lookup_ms = elapsed_ms(started);
+        let runtime = tokio::runtime::Handle::current();
+        // Cache hits for statistics can bypass the scan gate even while coverage is busy.
+        let _foreground = (!background && (summary.is_none() || samples))
+            .then(|| state.database_search.foreground());
+        let mut permit = None;
+        let summary = if let Some(summary) = summary {
+            summary
+        } else {
+            let queued = Instant::now();
+            let _background = if background {
+                Some(runtime.block_on(request.acquire(&state.database_search.background_gate))?)
+            } else {
+                None
+            };
+            permit = Some(runtime.block_on(if_background_wait(&request, background))?);
+            profile.queue_ms = elapsed_ms(queued);
+            if let Some(cached) = from_memory() {
+                profile.source = "memory";
+                cached
+            } else {
+                let mut pauses = 0;
+                let mut run = |rebuild| {
+                    let opened = Instant::now();
+                    let mut index = open_index(&file, stamp, &app, &tab_id, rebuild)?;
+                    profile.index_ms += elapsed_ms(opened);
+                    scan_index(
+                        &mut index,
+                        &filter,
+                        &query,
+                        cancellation,
+                        samples,
+                        &mut profile,
+                        || {
+                            if background
+                                && state.database_search.foreground.load(Ordering::SeqCst) != 0
+                            {
+                                pauses += 1;
+                                drop(permit.take());
+                                permit = Some(runtime.block_on(request.wait_background())?);
+                                return Ok(from_memory());
+                            }
+                            Ok(None)
+                        },
+                        |processed, total| {
+                            emit_progress(
+                                &app,
+                                &file,
+                                &tab_id,
+                                SearchPhase::Searching,
+                                processed,
+                                total,
+                            )
+                        },
+                    )
+                };
+                let summary = match run(false) {
+                    Err(Error::Io(error))
+                        if matches!(
+                            error.kind(),
+                            io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
+                        ) =>
+                    {
+                        cancellation.check()?;
+                        run(true)?
+                    }
+                    result => result?,
+                };
+                profile.pauses = pauses;
+                if DatabaseStamp::read(&file)? != stamp {
+                    return Err(io::Error::other(
+                        "Reference database changed during the search. Try again.",
+                    )
+                    .into());
+                }
+                if let Some(cache) = state.database_search.disk_cache(&app) {
+                    cache.lock().unwrap().insert(&key, &summary);
+                }
+                summary
+            }
+        };
+        state
+            .database_search
+            .cache
+            .lock()
+            .unwrap()
+            .insert(key, summary.clone());
 
         cancellation.check()?;
-        let games = if include_games.unwrap_or(true) {
-            sample_games(&file, &summary.ids, &state, cancellation)?
+        let games = if samples {
+            if permit.is_none() {
+                permit = Some(runtime.block_on(if_background_wait(&request, background))?);
+            }
+            let began = Instant::now();
+            let games = sample_games(
+                &file,
+                summary.ids.as_deref().unwrap_or_default(),
+                &state,
+                cancellation,
+            )?;
+            profile.sample_ms = elapsed_ms(began);
+            games
         } else {
             vec![]
         };
+        drop(permit);
+        if std::env::var_os("CHESSORA_PROFILE_SEARCH").is_some() {
+            let encode = Instant::now();
+            profile.stats_json_bytes =
+                serde_json::to_vec(&summary.openings).map_or(0, |data| data.len());
+            profile.stats_json_ms = elapsed_ms(encode);
+            profile.total_ms = elapsed_ms(started);
+            let _ = app.emit("search_profile", (tab_id, profile));
+        }
         Ok((summary.openings.clone(), games))
     })
     .await
     .map_err(io::Error::other)?
+}
+
+async fn if_background_wait(
+    request: &SearchRequest,
+    background: bool,
+) -> Result<OwnedSemaphorePermit, Error> {
+    if background {
+        request.wait_background().await
+    } else {
+        request.wait().await
+    }
 }
 
 pub async fn is_position_in_db(
@@ -793,6 +983,7 @@ pub async fn is_position_in_db(
         return Ok(false);
     };
     let filter = PositionFilter::new(convert_position_query(position)?);
+    let (kind, fen) = filter.query.identity();
     let state = app.state::<AppState>().database_search.clone();
     let permit = state
         .gate
@@ -803,12 +994,8 @@ pub async fn is_position_in_db(
     tauri::async_runtime::spawn_blocking(move || {
         let _permit = permit;
         let stamp = DatabaseStamp::read(&file)?;
-        let key = SearchKey {
-            file: file.clone(),
-            stamp,
-            query,
-        };
-        let cached = state.cache.lock().unwrap().get(&key);
+        let key = SearchKey::new(&file, stamp, kind, fen, &query);
+        let cached = state.cache.lock().unwrap().get(&key, false);
         if let Some(cached) = cached {
             return Ok(!cached.openings.is_empty());
         }
@@ -920,8 +1107,10 @@ mod tests {
     fn get_move_after_exact_match_test() {
         let game = vec![12, 12]; // 1. e4 e5
 
-        let query =
-            PositionQuery::exact_from_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR").unwrap();
+        let query = PositionQuery::exact_from_fen(
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+        )
+        .unwrap();
         let result = get_move_after_match(&game, None, &query).unwrap();
         assert_eq!(
             result,
@@ -938,9 +1127,10 @@ mod tests {
             Some(Continuation::Move(SanPlus::from_ascii(b"e5").unwrap()))
         );
 
-        let query =
-            PositionQuery::exact_from_fen("rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR")
-                .unwrap();
+        let query = PositionQuery::exact_from_fen(
+            "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2",
+        )
+        .unwrap();
         let result = get_move_after_match(&game, None, &query).unwrap();
         assert_eq!(result, Some(Continuation::End));
     }
@@ -955,34 +1145,6 @@ mod tests {
             result,
             Some(Continuation::Move(SanPlus::from_ascii(b"e4").unwrap()))
         );
-    }
-
-    #[test]
-    fn caches_only_a_bounded_number_of_search_summaries() {
-        let mut cache = SearchCache::default();
-        let directory = tempfile::tempdir().unwrap();
-        let file = directory.path().join("reference.db3");
-        std::fs::File::create(&file).unwrap();
-        let stamp = DatabaseStamp::read(&file).unwrap();
-        let key = |id| SearchKey {
-            file: file.clone(),
-            stamp,
-            query: GameQuery {
-                player1: Some(id),
-                ..Default::default()
-            },
-        };
-        for id in 0..SearchCache::MAX_RESULTS as i32 {
-            cache.insert(key(id), Arc::new(SearchSummary::default()));
-        }
-        assert!(cache.get(&key(0)).is_some());
-        cache.insert(
-            key(SearchCache::MAX_RESULTS as i32),
-            Arc::new(SearchSummary::default()),
-        );
-        assert!(cache.get(&key(0)).is_some());
-        assert!(cache.get(&key(1)).is_none());
-        assert_eq!(cache.results.len(), SearchCache::MAX_RESULTS);
     }
 
     #[tokio::test]

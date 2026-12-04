@@ -201,10 +201,7 @@ function DatabasePanel() {
             <Select
               data={dbSelectData}
               value={referenceDatabase}
-              onChange={async (value) => {
-                await commands.clearGames();
-                setReferenceDatabase(value);
-              }}
+              onChange={setReferenceDatabase}
               placeholder={t("Board.Database.SelectReference")}
               size="sm"
               flex={1}

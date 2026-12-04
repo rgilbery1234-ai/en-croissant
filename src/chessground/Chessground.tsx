@@ -3,7 +3,7 @@ import type { Api } from "@lichess-org/chessground/api";
 import type { Config } from "@lichess-org/chessground/config";
 import { Box } from "@mantine/core";
 import { useAtomValue } from "jotai";
-import { type Ref, useEffect, useImperativeHandle, useRef, useState } from "react";
+import { type Ref, useImperativeHandle, useLayoutEffect, useRef } from "react";
 import { boardImageAtom, moveMethodAtom, pieceAnimationAtom } from "@/state/atoms";
 
 const BOARD_COORDINATE_COLORS: Record<string, { white: string; black: string }> = {
@@ -59,7 +59,8 @@ interface ChessgroundProps extends Config {
 }
 
 export function Chessground({ ref, ...props }: ChessgroundProps) {
-  const [api, setApi] = useState<Api | null>(null);
+  const api = useRef<Api | null>(null);
+  const lastFen = useRef<string>(undefined);
 
   const boardRef = useRef<HTMLDivElement>(null);
 
@@ -69,49 +70,51 @@ export function Chessground({ ref, ...props }: ChessgroundProps) {
   useImperativeHandle(
     ref,
     () => ({
-      playPremove: () => api?.playPremove() ?? false,
-      cancelPremove: () => api?.cancelPremove(),
+      playPremove: () => api.current?.playPremove() ?? false,
+      cancelPremove: () => api.current?.cancelPremove(),
     }),
-    [api],
+    [],
   );
 
-  useEffect(() => {
-    if (boardRef?.current == null) return;
-    function config(boardApi?: Api): Config {
-      return {
-        ...props,
-        animation: {
-          enabled: animation.enabled && props.animation?.enabled !== false,
-          duration: Math.min(350, Math.max(50, animation.duration || 200)),
-        },
-        events: {
-          ...props.events,
-          change: () => {
-            const board = boardApi ?? chessgroundApi;
-            if (props.setBoardFen) props.setBoardFen(board.getFen());
-          },
-        },
-        draggable: {
-          ...props.draggable,
-          enabled: moveMethod !== "select",
-        },
-        selectable: {
-          ...props.selectable,
-          enabled: moveMethod !== "drag",
-        },
-      };
-    }
+  useLayoutEffect(
+    () => () => {
+      api.current?.destroy();
+      api.current = null;
+    },
+    [],
+  );
 
-    if (api) {
-      api.set(config(api));
-      return;
+  useLayoutEffect(() => {
+    const element = boardRef.current;
+    if (!element) return;
+
+    const { fen, ...options } = props;
+    const config: Config = {
+      ...options,
+      animation: {
+        enabled: animation.enabled && props.animation?.enabled !== false,
+        duration: Math.min(350, Math.max(50, animation.duration || 200)),
+      },
+      events: {
+        ...props.events,
+        change: () => {
+          if (api.current) props.setBoardFen?.(api.current.getFen());
+        },
+      },
+      draggable: { ...props.draggable, enabled: moveMethod !== "select" },
+      selectable: { ...props.selectable, enabled: moveMethod !== "drag" },
+    };
+    if (!api.current) {
+      api.current = NativeChessground(element, { ...config, fen, addDimensionsCssVarsTo: element });
+    } else {
+      // Engine or sidebar renders can update settings without resetting the pieces
+      // and animation. A local drag that changed the pieces still needs reconciliation.
+      const sameBoard =
+        fen === lastFen.current && (fen == null || api.current.getFen() === fen.split(" ", 1)[0]);
+      api.current.set(sameBoard ? config : { ...config, fen });
     }
-    const chessgroundApi = NativeChessground(boardRef.current, {
-      ...config(),
-      addDimensionsCssVarsTo: boardRef.current,
-    });
-    setApi(chessgroundApi);
-  }, [api, props, moveMethod, animation]);
+    lastFen.current = fen;
+  }, [props, moveMethod, animation]);
 
   const boardImage = useAtomValue(boardImageAtom);
   const boardCoordColors = getBoardCoordinateColors(boardImage);

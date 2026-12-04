@@ -120,7 +120,8 @@ const listen = (socket) =>
   const tauri = window.__TAURI_INTERNALS__;
   window.searchTrace = [];
   for (const event of ["search_progress", "search_profile"]) {
-    const handler = tauri.transformCallback(({payload}) => window.searchTrace.push({event, ...payload}));
+    const handler = tauri.transformCallback(({payload}) => window.searchTrace.push(
+      event === "search_profile" ? {event, id: payload[0], ...payload[1]} : {event, ...payload}));
     await tauri.invoke("plugin:event|listen", {event, handler, target: {kind: "Any"}});
   }
   return true;

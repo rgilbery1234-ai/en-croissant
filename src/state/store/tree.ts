@@ -150,10 +150,9 @@ export const createTreeStore = (id?: string, initialTree?: TreeState) => {
                 };
             }),
         goToPrevious: () =>
-            set((state) => ({
-                ...state,
-                position: state.position.slice(0, -1),
-            })),
+            set((state) =>
+                state.position.length ? { position: state.position.slice(0, -1) } : state,
+            ),
 
         goToAnnotation: (annotation, color) =>
             set(

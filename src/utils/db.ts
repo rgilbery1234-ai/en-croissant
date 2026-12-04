@@ -168,7 +168,11 @@ export async function getTournamentGames(file: string, id: number) {
 export async function searchPosition(
     options: LocalOptions,
     tab: string,
-    { signal, includeGames = true }: { signal?: AbortSignal; includeGames?: boolean } = {},
+    {
+        signal,
+        includeGames = true,
+        background = false,
+    }: { signal?: AbortSignal; includeGames?: boolean; background?: boolean } = {},
 ) {
     signal?.throwIfAborted();
     if (!options.path) throw new Error("Missing reference database");
@@ -192,6 +196,7 @@ export async function searchPosition(
             tab,
             requestId,
             includeGames,
+            background,
         );
         signal?.throwIfAborted();
         if (result.status === "error") throw new Error(result.error);

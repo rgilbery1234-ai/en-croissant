@@ -360,13 +360,17 @@ function RepertoireInfo() {
       )}
       {positionSearch.isLoading ? (
         <Stack justify="center" style={{ flex: 1 }} py="xl">
-          <Group justify="center" gap="xs">
-            <Loader size="sm" />
-            <Text fz="sm" c="dimmed">
-              {t("Board.Practice.Build.Loading")}
-            </Text>
-          </Group>
-          <DatabaseLoader isLoading tab={positionTab} file={referenceDb} />
+          {positionSearch.showSpinner && (
+            <>
+              <Group justify="center" gap="xs">
+                <Loader size="sm" />
+                <Text fz="sm" c="dimmed">
+                  {t("Board.Practice.Build.Loading")}
+                </Text>
+              </Group>
+              <DatabaseLoader isLoading tab={positionTab} file={referenceDb} />
+            </>
+          )}
         </Stack>
       ) : (
         !positionSearch.error && (

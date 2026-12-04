@@ -5,6 +5,7 @@ mod models;
 mod ops;
 mod schema;
 mod search;
+mod search_cache;
 mod search_index;
 
 use crate::{
