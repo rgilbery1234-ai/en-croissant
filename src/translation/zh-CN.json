@@ -228,7 +228,6 @@
     "Common.Until": "至",
     "Common.Version": "版本",
     "Common.WHITE": "白方",
-    "Databases.Add.ClickToSelectPGN": "点击选择 PGN 文件",
     "Databases.Add.Convert": "转换",
     "Databases.Add.ErrorFetch": "从服务器获取数据库信息失败",
     "Databases.Add.Title": "添加数据库",

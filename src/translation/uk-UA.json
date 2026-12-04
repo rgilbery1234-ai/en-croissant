@@ -232,7 +232,6 @@
     "Common.Until": "",
     "Common.Version": "Версія",
     "Common.WHITE": "БІЛІ",
-    "Databases.Add.ClickToSelectPGN": "Натисніть для вибору файлу PGN",
     "Databases.Add.Convert": "Конвертувати",
     "Databases.Add.ErrorFetch": "Не вдалося отримати бази даних з сервера.",
     "Databases.Add.Title": "Додати базу даних",

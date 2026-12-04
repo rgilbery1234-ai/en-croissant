@@ -228,7 +228,6 @@
     "Common.Until": "",
     "Common.Version": "Versjon",
     "Common.WHITE": "HVIT",
-    "Databases.Add.ClickToSelectPGN": "Klikk for å velge PGN-filen",
     "Databases.Add.Convert": "Konverter",
     "Databases.Add.ErrorFetch": "Kunne ikke hente databasens info fra serveren.",
     "Databases.Add.Title": "Legg til database",

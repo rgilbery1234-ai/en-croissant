@@ -232,7 +232,6 @@
     "Common.Until": "",
     "Common.Version": "Wersja",
     "Common.WHITE": "BIAŁE",
-    "Databases.Add.ClickToSelectPGN": "Kliknij, aby wybrać plik PGN",
     "Databases.Add.Convert": "Konwertuj",
     "Databases.Add.ErrorFetch": "Nie udało się pobrać informacji o bazie danych z serwera.",
     "Databases.Add.Title": "Dodaj bazę danych",

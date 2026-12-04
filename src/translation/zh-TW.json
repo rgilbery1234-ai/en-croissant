@@ -226,7 +226,6 @@
     "Common.Until": "",
     "Common.Version": "版本",
     "Common.WHITE": "白方",
-    "Databases.Add.ClickToSelectPGN": "點擊以選取 PGN 檔案",
     "Databases.Add.Convert": "轉換",
     "Databases.Add.ErrorFetch": "從伺服器取得資料庫資訊失敗。",
     "Databases.Add.Title": "新增資料庫",

@@ -228,7 +228,6 @@
     "Common.Until": "",
     "Common.Version": "Version",
     "Common.WHITE": "WHITE",
-    "Databases.Add.ClickToSelectPGN": "Click to select the PGN file",
     "Databases.Add.Convert": "Convert",
     "Databases.Add.ErrorFetch": "Failed to fetch the database's info from the server.",
     "Databases.Add.Title": "Add Database",

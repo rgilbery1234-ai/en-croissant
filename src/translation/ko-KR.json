@@ -226,7 +226,6 @@
     "Common.Until": "종료",
     "Common.Version": "버전",
     "Common.WHITE": "백",
-    "Databases.Add.ClickToSelectPGN": "클릭하여 PGN 파일 선택",
     "Databases.Add.Convert": "변환",
     "Databases.Add.ErrorFetch": "서버에서 데이터베이스 정보를 가져오는데 실패했습니다.",
     "Databases.Add.Title": "데이터베이스 추가",
