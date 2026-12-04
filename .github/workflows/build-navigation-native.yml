@@ -24,7 +24,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: Chessora-0.15.9-Windows-x64-preview
-          run-id: 47396703741
+          run-id: 47398017538
           github-token: ${{ github.token }}
           path: preview
       - name: Exercise Windows navigation with upstream and Chessora installers
@@ -32,6 +32,7 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           curl.exe -fsSL --retry 3 -o upstream.exe https://github.com/franciscoBSalgueiro/en-croissant/releases/download/v0.15.1/en-croissant_0.15.1_x64-setup.exe
+          if ((Get-FileHash upstream.exe -Algorithm SHA256).Hash -ne '47e09ae4bf6db2f41bca4f82c23efc578148bbbcc91fa114300cb8f65f8a0219') { throw 'Upstream installer checksum mismatch.' }
           curl.exe -fsSL --retry 3 -o stockfish.zip https://github.com/official-stockfish/Stockfish/releases/download/sf_17.1/stockfish-windows-x86-64-sse41-popcnt.zip
           Expand-Archive stockfish.zip
           $stockfish = Get-ChildItem stockfish -Recurse -File -Filter '*.exe' | Select-Object -First 1
@@ -41,4 +42,32 @@ jobs:
         if: always()
         with:
           name: chessora-navigation-comparison
+          path: navigation-results/
+
+  preserve:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          name: Chessora-0.15.9-Windows-x64-preview
+          run-id: 47398017538
+          github-token: ${{ github.token }}
+          path: preview
+      - name: Verify that installing the preview preserves the Stable profile and index
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          curl.exe -fsSL --retry 3 -o stable.exe https://github.com/rgilbery1234-ai/en-croissant/releases/download/chessora-v0.15.8/Chessora_0.15.8_x64-setup.exe
+          if ((Get-FileHash stable.exe -Algorithm SHA256).Hash -ne 'a6bcf5ccbefbbb94f58d37835bf003e44551e6023a8b8d774dcfd89e73df5b4d') { throw 'Stable installer checksum mismatch.' }
+          node scripts/test-preserve-stable-profile-windows.mjs stable.exe preview/Chessora_0.15.9_x64-setup.exe navigation-results
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chessora-stable-profile-preservation
           path: navigation-results/
