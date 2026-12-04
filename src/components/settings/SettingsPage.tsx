@@ -63,6 +63,7 @@ import {
 import { keyMapAtom } from "@/state/keybinds";
 import FileInput from "../common/FileInput";
 import BoardSelect from "./BoardSelect";
+import PieceAnimationSetting from "./PieceAnimationSetting";
 import ColorControl from "./ColorControl";
 import FontSizeSlider from "./FontSizeSlider";
 import KeybindInput from "./KeybindInput";
@@ -298,6 +299,14 @@ export default function Page() {
         description: t("Settings.AutoSave.Desc"),
         keywords: ["save", "auto"],
         render: () => <SettingsSwitch atom={autoSaveAtom} />,
+      },
+      {
+        id: "piece-animation",
+        category: "board",
+        title: "Piece animations",
+        description: "Set the duration of piece movement between squares.",
+        keywords: ["animation", "motion", "speed"],
+        render: () => <PieceAnimationSetting />,
       },
       {
         id: "preview-board",

@@ -30,3 +30,5 @@ src-tauri/gen/
 
 # Generated updater build configuration
 .chessora-updater-config.json
+
+/database-tools/

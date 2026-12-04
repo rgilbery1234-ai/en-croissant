@@ -50,9 +50,10 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $version = node scripts/updater-release.mjs version
+          if ([version]$version -le [version]"0.15.6") { throw "Stable must supersede the edition test installers." }
           $tag = "chessora-v$version"
           $commit = git rev-parse HEAD
-          $baseline = git ls-remote origin refs/heads/chessora/v0.15.1-base
+          $baseline = git ls-remote origin refs/heads/chessora/animation-edition
           if ($env:GITHUB_REF_NAME -ne $tag -or ($baseline -split "\s+")[0] -ne $commit) {
             throw 'The version tag must point to the current reviewed Chessora baseline.'
           }
@@ -67,6 +68,7 @@ jobs:
           git for-each-ref --format="%(contents)" "refs/tags/$tag" | Set-Content "$env:RUNNER_TEMP/chessora-release-notes.txt"
           "CHESSORA_VERSION=$version" >> $env:GITHUB_ENV
           "CHESSORA_TAG=$tag" >> $env:GITHUB_ENV
+      - run: ./scripts/prepare-database-tools.ps1
       - name: Build and sign the NSIS installer
         shell: pwsh
         env:
@@ -88,7 +90,7 @@ jobs:
           $name = "Chessora_${env:CHESSORA_VERSION}_x64-setup.exe"
           $installer = "src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/$name"
           New-Item -ItemType Directory -Path stable-release
-          Copy-Item $installer, "$installer.sig", LICENSE, docs/RELEASING.md stable-release
+          Copy-Item $installer, "$installer.sig", LICENSE, docs/RELEASING.md, docs/THIRD-PARTY.md, docs/EDITION.md stable-release
           git archive --format=zip --output=stable-release/Chessora-source.zip HEAD
           git rev-parse HEAD | Set-Content stable-release/SOURCE-COMMIT.txt
           $env:CHESSORA_UPDATER_PUBLIC_KEY | Set-Content stable-release/UPDATER-PUBLIC-KEY.txt

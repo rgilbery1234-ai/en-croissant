@@ -168,6 +168,9 @@ export const fontSizeAtom = atomWithStorage(
 );
 
 export const moveNotationTypeAtom = atomWithStorage<"letters" | "symbols">("letters", "symbols");
+export const defaultPieceAnimation = { enabled: true, duration: 200 };
+export const pieceAnimationAtom = atomWithStorage("piece-animation", defaultPieceAnimation);
+
 export const moveMethodAtom = atomWithStorage<"drag" | "select" | "both">("move-method", "both");
 export const spellCheckAtom = atomWithStorage<boolean>("spell-check", false);
 export const moveInputAtom = atomWithStorage<boolean>("move-input", false);

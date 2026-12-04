@@ -86,7 +86,7 @@ switch (command) {
     break;
   case "set-test-version": {
     const version = appVersion();
-    if (version !== "0.15.2" || arg !== "0.15.3")
+    if (version !== "0.15.5" || arg !== "0.15.6")
       throw new Error("Unexpected isolated test version.");
     for (const path of [packagePath, configPath])
       writeJson(path, { ...readJson(path), version: arg });

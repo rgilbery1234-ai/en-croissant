@@ -4,7 +4,7 @@ import type { Config } from "@lichess-org/chessground/config";
 import { Box } from "@mantine/core";
 import { useAtomValue } from "jotai";
 import { type Ref, useEffect, useImperativeHandle, useRef, useState } from "react";
-import { boardImageAtom, moveMethodAtom } from "@/state/atoms";
+import { boardImageAtom, moveMethodAtom, pieceAnimationAtom } from "@/state/atoms";
 
 const BOARD_COORDINATE_COLORS: Record<string, { white: string; black: string }> = {
   blue: { white: "#dee3e6", black: "#788a94" },
@@ -64,6 +64,7 @@ export function Chessground({ ref, ...props }: ChessgroundProps) {
   const boardRef = useRef<HTMLDivElement>(null);
 
   const moveMethod = useAtomValue(moveMethodAtom);
+  const animation = useAtomValue(pieceAnimationAtom);
 
   useImperativeHandle(
     ref,
@@ -76,28 +77,18 @@ export function Chessground({ ref, ...props }: ChessgroundProps) {
 
   useEffect(() => {
     if (boardRef?.current == null) return;
-    if (api) {
-      api.set({
+    function config(boardApi?: Api): Config {
+      return {
         ...props,
-        events: {
-          ...props.events,
-          change: () => {
-            if (props.setBoardFen && api) {
-              props.setBoardFen(api.getFen());
-            }
-          },
+        animation: {
+          enabled: animation.enabled && props.animation?.enabled !== false,
+          duration: Math.min(350, Math.max(50, animation.duration || 200)),
         },
-      });
-    } else {
-      const chessgroundApi = NativeChessground(boardRef.current, {
-        ...props,
-        addDimensionsCssVarsTo: boardRef.current,
         events: {
           ...props.events,
           change: () => {
-            if (props.setBoardFen && chessgroundApi) {
-              props.setBoardFen(chessgroundApi.getFen());
-            }
+            const board = boardApi ?? chessgroundApi;
+            if (props.setBoardFen) props.setBoardFen(board.getFen());
           },
         },
         draggable: {
@@ -108,32 +99,19 @@ export function Chessground({ ref, ...props }: ChessgroundProps) {
           ...props.selectable,
           enabled: moveMethod !== "drag",
         },
-      });
-      setApi(chessgroundApi);
+      };
     }
-  }, [api, props, boardRef]);
 
-  useEffect(() => {
-    api?.set({
-      ...props,
-      events: {
-        ...props.events,
-        change: () => {
-          if (props.setBoardFen && api) {
-            props.setBoardFen(api.getFen());
-          }
-        },
-      },
-      draggable: {
-        ...props.draggable,
-        enabled: moveMethod !== "select",
-      },
-      selectable: {
-        ...props.selectable,
-        enabled: moveMethod !== "drag",
-      },
+    if (api) {
+      api.set(config(api));
+      return;
+    }
+    const chessgroundApi = NativeChessground(boardRef.current, {
+      ...config(),
+      addDimensionsCssVarsTo: boardRef.current,
     });
-  }, [api, props, moveMethod]);
+    setApi(chessgroundApi);
+  }, [api, props, moveMethod, animation]);
 
   const boardImage = useAtomValue(boardImageAtom);
   const boardCoordColors = getBoardCoordinateColors(boardImage);

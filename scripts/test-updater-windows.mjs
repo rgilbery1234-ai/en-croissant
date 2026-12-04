@@ -64,17 +64,27 @@ function evaluate(socket, expression) {
   });
 }
 
-const invoke = (socket, command, args) =>
-  evaluate(
+async function invoke(socket, command, args, timeout) {
+  const result = await evaluate(
     socket,
-    `window.__TAURI_INTERNALS__.invoke(${JSON.stringify(command)},${JSON.stringify(args)})`,
+    `(async () => {
+    try {
+      return { ok: true, value: await window.__TAURI_INTERNALS__.invoke(${JSON.stringify(command)}, ${JSON.stringify(args)}) };
+    } catch (error) {
+      return { ok: false, error: String(error) };
+    }
+  })()`,
+    timeout,
   );
+  if (!result.ok) throw new Error(result.error);
+  return result.value;
+}
 
 let feed;
 let socket;
 let child;
 try {
-  execFileSync(join(kit, "bootstrap", "Chessora_0.15.2_x64-setup.exe"), ["/S"], {
+  execFileSync(join(kit, "bootstrap", "Chessora_0.15.5_x64-setup.exe"), ["/S"], {
     timeout: 120000,
   });
   mkdirSync(join(process.env.APPDATA, identity), { recursive: true });
@@ -95,7 +105,7 @@ try {
   socket = await connect(target.webSocketDebuggerUrl);
   await until(() => evaluate(socket, "Boolean(window.__TAURI_INTERNALS__?.invoke)"), "Tauri IPC");
   const installed = await invoke(socket, "plugin:app|version", {});
-  if (installed !== "0.15.2") throw new Error(`Unexpected bootstrap version: ${installed}`);
+  if (installed !== "0.15.5") throw new Error(`Unexpected bootstrap version: ${installed}`);
   const check = () => invoke(socket, "plugin:updater|check", { timeout: 3000 });
   const offline = await check().then(
     () => false,
@@ -103,6 +113,71 @@ try {
   );
   if (!offline) throw new Error("Expected the offline endpoint check to fail.");
   console.log("Bootstrap launches with the feed offline.");
+
+  const work = join(process.env.APPDATA, identity, "database-acceptance");
+  mkdirSync(work, { recursive: true });
+  const install = (source, destination, title, remote = true) =>
+    invoke(
+      socket,
+      "install_reference_database",
+      {
+        id: title,
+        source,
+        destination,
+        title,
+        description: null,
+        extraSources: null,
+        remote,
+      },
+      35 * 60 * 1000,
+    );
+  const pgn = join(work, "test.pgn");
+  writeFileSync(
+    pgn,
+    '[Event "Chessora fixture"]\n[White "White player"]\n[Black "Black player"]\n[Result "*"]\n\n1. e4 e5 2. Nf3 *\n',
+  );
+  const pgnDb = join(work, "pgn.db3");
+  await install(pgn, pgnDb, "PGN fixture", false);
+  const copy = join(work, "copy.db3");
+  await install(pgnDb, copy, "SQLite copy", false);
+  const copied = await invoke(socket, "get_db_info", { file: copy });
+  if (copied.game_count !== 1) throw new Error("Local SQLite copy has an unexpected count.");
+  const bad = join(work, "invalid.db3");
+  writeFileSync(bad, "This is not a valid database file.");
+  const invalidOutput = join(work, "invalid-output.db3");
+  const rejected = await install(bad, invalidOutput, "Invalid SQLite", false).then(
+    () => false,
+    () => true,
+  );
+  if (!rejected || existsSync(invalidOutput)) throw new Error("Invalid SQLite was registered.");
+  console.log("Native app imported local PGN and SQLite and rejected invalid input.");
+
+  const dest = join(work, "MillionBase.db3");
+  const started = Date.now();
+  console.log("Starting live MillionBase import.");
+  await install("https://db.encroissant.org/MillionBase.duckdb", dest, "MillionBase");
+  const metadata = await invoke(socket, "get_db_info", { file: dest });
+  if (metadata.game_count < 3_000_000) throw new Error("MillionBase import is incomplete.");
+  console.log(
+    `Installed ${metadata.game_count} MillionBase games in ${((Date.now() - started) / 1000).toFixed(1)} seconds.`,
+  );
+  const openings = await invoke(
+    socket,
+    "search_position",
+    {
+      file: dest,
+      tabId: "native-db",
+      query: {
+        position: {
+          type_: "exact",
+          fen: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+        },
+      },
+    },
+    5 * 60 * 1000,
+  );
+  if (!openings[0]?.length) throw new Error("MillionBase opening search returned no moves.");
+  console.log(`Native MillionBase opening search returned ${openings[0].length} moves.`);
 
   async function serve(mode) {
     feed = spawn(process.execPath, [join(kit, "feed", "serve-update-test.mjs"), mode], {
@@ -141,7 +216,7 @@ try {
   for (const mode of ["invalid-signature", "corrupt", "interrupt"]) {
     await serve(mode);
     const update = await check();
-    if (update?.version !== "0.15.3") throw new Error("Expected a 0.15.3 test candidate.");
+    if (update?.version !== "0.15.6") throw new Error("Expected a 0.15.6 test candidate.");
     const rejected = await download(update.rid).then(
       () => false,
       () => true,
@@ -176,8 +251,8 @@ try {
       ],
       { encoding: "utf8" },
     );
-    return /^0\.15\.3(\.0)?$/.test(data.trim());
-  }, "the installed 0.15.3 executable");
+    return /^0\.15\.6(\.0)?$/.test(data.trim());
+  }, "the installed 0.15.6 executable");
   await until(() => {
     const pid = execFileSync(
       "pwsh",
@@ -192,7 +267,7 @@ try {
   if (readFileSync(sentinel, "utf8") !== "preserve Chessora data")
     throw new Error("App-data sentinel was changed.");
   console.log(
-    "Native Tauri updater installed 0.15.3, restarted Chessora, and preserved the app-data sentinel.",
+    "Native Tauri updater installed 0.15.6, restarted Chessora, and preserved the app-data sentinel.",
   );
 } finally {
   socket?.close();

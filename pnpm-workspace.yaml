@@ -4,3 +4,6 @@ onlyBuiltDependencies:
   - core-js
   - esbuild
   - protobufjs
+
+patchedDependencies:
+  "@lichess-org/chessground@10.1.1": patches/chessground-10.1.1.patch
