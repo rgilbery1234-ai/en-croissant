@@ -51,7 +51,9 @@ const helpers = `(() => {
   const letters = {"♘":"N","♞":"N","♗":"B","♝":"B","♖":"R","♜":"R","♕":"Q","♛":"Q","♔":"K","♚":"K"};
   const start = (fen) => {
     if (nav.pending) nav.samples.push({superseded:true});
-    nav.pending = {fen, started:performance.now()};
+    nav.lastInput = performance.now();
+    nav.settled = null;
+    nav.pending = {fen, started:nav.lastInput};
   };
   document.addEventListener("keydown", event => {
     if (nav.running && ["ArrowLeft", "ArrowRight"].includes(event.key) && nav.expected.length) start(nav.expected.shift());
@@ -67,10 +69,14 @@ const helpers = `(() => {
     if (nav.running) {
       if (nav.previousFrame) nav.frames.push(now - nav.previousFrame);
       nav.previousFrame = now;
-      nav.maxAnimating = Math.max(nav.maxAnimating, document.querySelectorAll("#left cg-board piece.anim").length);
+      const active = document.querySelectorAll("#left cg-board piece.anim, #left cg-board piece.fading").length;
+      nav.maxAnimating = Math.max(nav.maxAnimating, active);
       if (nav.pending && boardFen() === nav.pending.fen) {
         nav.samples.push({ms: performance.now() - nav.pending.started});
         nav.pending = null;
+      }
+      if (!nav.pending && !active && nav.lastInput && nav.settled === null) {
+        nav.settled = performance.now() - nav.lastInput;
       }
     }
     requestAnimationFrame(frame);
@@ -195,20 +201,23 @@ async function benchmark(socket, stockfishPath, version) {
     await sleep(375);
     await evaluate(
       socket,
-      "document.activeElement?.blur(); Object.assign(window.navTest, {frames:[], samples:[], pending:null, previousFrame:null, maxAnimating:0, running:true}); true",
+      "document.activeElement?.blur(); Object.assign(window.navTest, {frames:[], samples:[], pending:null, previousFrame:null, settled:null, lastInput:null, maxAnimating:0, running:true}); true",
     );
     await actions();
     await board(finalFen);
-    await sleep(100);
     const result = await evaluate(
       socket,
-      `(() => {
+      `(async () => {
       const nav = window.navTest;
+      const deadline = performance.now() + 1100;
+      while (nav.settled === null && performance.now() < deadline)
+        await new Promise(done => requestAnimationFrame(done));
       nav.running = false;
-      return {frames:nav.frames, samples:nav.samples, final:nav.boardFen(), maxAnimating:nav.maxAnimating, fades:document.querySelectorAll("#left cg-board piece.fading").length};
+      return {frames:nav.frames, samples:nav.samples, final:nav.boardFen(), settledMs:nav.settled, maxAnimating:nav.maxAnimating, fades:document.querySelectorAll("#left cg-board piece.fading").length};
     })()`,
     );
     assert.equal(result.final, finalFen);
+    assert.ok(Number.isFinite(result.settledMs), "The renderer must finish the final animation.");
     if (label === "held right and left" && duration !== null) {
       assert.equal(result.maxAnimating > 0, duration > 0, "The animation setting must take effect.");
     }
