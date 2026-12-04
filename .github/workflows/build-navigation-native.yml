@@ -24,7 +24,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: Chessora-0.15.9-Windows-x64-preview
-          run-id: 47398017538
+          run-id: 47399619498
           github-token: ${{ github.token }}
           path: preview
       - name: Exercise Windows navigation with upstream and Chessora installers
@@ -59,7 +59,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: Chessora-0.15.9-Windows-x64-preview
-          run-id: 47398017538
+          run-id: 47399619498
           github-token: ${{ github.token }}
           path: preview
       - name: Verify that installing the preview preserves the Stable profile and index
@@ -92,7 +92,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: Chessora-0.15.9-Windows-x64-preview
-          run-id: 47398017538
+          run-id: 47399619498
           github-token: ${{ github.token }}
           path: preview
       - run: node scripts/test-build-latency-windows.mjs preview/Chessora_0.15.9_x64-setup.exe 0.15.9 latency-results
