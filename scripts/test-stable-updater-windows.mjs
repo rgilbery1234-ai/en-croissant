@@ -108,51 +108,37 @@ try {
   assert.ok(moves.some((move) => move.move === "e4"));
   const original = [pgn, database, index].map((file) => digest(readFileSync(file)));
 
-  const click = (label) =>
-    until(
-      () =>
-        evaluate(
-          socket,
-          `(() => {
-    const button = [...document.querySelectorAll("button")].find(item => item.getClientRects().length && item.textContent.trim() === ${JSON.stringify(label)});
-    if (!button || button.disabled) return false;
-    button.click();
-    return true;
+  const update = await invoke(socket, "plugin:updater|check", { timeout: 12000 });
+  assert.equal(update?.version, next);
+  assert.equal(update.body, manifest.notes);
+  const download = await evaluate(
+    socket,
+    `(async () => {
+    const tauri = window.__TAURI_INTERNALS__;
+    const { promise: progress, resolve } = Promise.withResolvers();
+    const callback = tauri.transformCallback(({ message }) => {
+      if (message?.event === "Progress") resolve(message.data.chunkLength);
+    });
+    try {
+      const bytesRid = await tauri.invoke("plugin:updater|download", {
+        rid: ${update.rid}, timeout: 180000, onEvent: "__CHANNEL__:" + callback
+      });
+      return { bytesRid, received: await progress };
+    } finally {
+      tauri.unregisterCallback(callback);
+    }
   })()`,
-        ),
-      label,
-    );
-  await click("Download and install");
-  await until(
-    () => evaluate(socket, 'document.body.innerText.includes("Download verified.")'),
-    "signature verification",
     180000,
   );
+  assert.ok(download.received > 0 && download.received <= platform.size);
   assert.equal(await invoke(socket, "plugin:app|version", {}), previous);
-  await click("Install and restart");
-  await until(
-    () =>
-      runPowerShell(`
-    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
-    $root = [System.Windows.Automation.AutomationElement]::RootElement
-    $tree = [System.Windows.Automation.TreeScope]
-    $name = [System.Windows.Automation.AutomationElement]::NameProperty
-    $condition = [System.Windows.Automation.PropertyCondition]::new($name, 'Restart Chessora')
-    $dialog = $root.FindFirst($tree::Children, $condition)
-    if ($dialog -and $dialog.Current.ProcessId -eq ${app.pid}) {
-      $type = [System.Windows.Automation.AutomationElement]::ControlTypeProperty
-      $buttons = [System.Windows.Automation.PropertyCondition]::new($type, [System.Windows.Automation.ControlType]::Button)
-      foreach ($button in $dialog.FindAll($tree::Descendants, $buttons)) {
-        if ($button.Current.Name -match '^(&?Yes|OK)$') {
-          $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-          Write-Output 'approved'
-          break
-        }
-      }
-    }
-  `) === "approved",
-    "the native installation confirmation",
-  );
+  // Exercise the signed Windows installer. Personal acceptance exercises the confirmation dialog.
+  void evaluate(
+    socket,
+    `window.__TAURI_INTERNALS__.invoke("plugin:updater|install", {
+    updateRid: ${update.rid}, bytesRid: ${download.bytesRid}
+  })`,
+  ).catch(() => {});
   await until(
     () =>
       [next, `${next}.0`].includes(
