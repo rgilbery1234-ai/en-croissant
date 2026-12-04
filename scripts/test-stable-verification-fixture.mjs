@@ -105,36 +105,33 @@ try {
   );
   assert.equal(await invoke(socket, "plugin:app|version", {}), previous);
   await click("Install and restart");
-  await new Promise(resolve => setTimeout(resolve, 500));
-  console.log(await evaluate(socket, "document.body.innerText", 3000).catch((error) => error.message));
-  console.log(runPowerShell(`
+  await until(() => runPowerShell(`
     $ErrorActionPreference = 'Stop'
-    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
-    [System.Windows.Automation.AutomationElement]::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition) | ForEach-Object { "$($_.Current.Name) | $($_.Current.ProcessId)" }
-  `));
-  await until(
-    () =>
-      runPowerShell(`
-    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
-    $root = [System.Windows.Automation.AutomationElement]::RootElement
-    $tree = [System.Windows.Automation.TreeScope]
-    $name = [System.Windows.Automation.AutomationElement]::NameProperty
-    $condition = [System.Windows.Automation.PropertyCondition]::new($name, 'Restart Chessora')
-    $dialog = $root.FindFirst($tree::Children, $condition)
-    if ($dialog -and $dialog.Current.ProcessId -eq ${app.pid}) {
-      $type = [System.Windows.Automation.AutomationElement]::ControlTypeProperty
-      $buttons = [System.Windows.Automation.PropertyCondition]::new($type, [System.Windows.Automation.ControlType]::Button)
-      foreach ($button in $dialog.FindAll($tree::Descendants, $buttons)) {
-        if ($button.Current.Name -match '^(&?Yes|OK)$') {
-          $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-          Write-Output 'approved'
-          break
-        }
-      }
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class UpdateConfirmation {
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern IntPtr FindWindow(string className, string title);
+    [DllImport("user32.dll")]
+    static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+    [DllImport("user32.dll")]
+    static extern IntPtr GetDlgItem(IntPtr window, int controlId);
+    [DllImport("user32.dll")]
+    static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+    public static bool Approve(uint processId) {
+        var dialog = FindWindow(null, "Restart Chessora");
+        if (dialog == IntPtr.Zero || GetWindowThreadProcessId(dialog, out uint owner) == 0 || owner != processId) return false;
+        var yes = GetDlgItem(dialog, 6);
+        return yes != IntPtr.Zero && PostMessage(yes, 0x00f5, IntPtr.Zero, IntPtr.Zero);
     }
-  `) === "approved",
-    "the native installation confirmation",
-  );
+}
+'@
+    for ($i = 0; $i -lt 30; $i++) {
+      if ([UpdateConfirmation]::Approve(${app.pid})) { Write-Output 'approved'; break }
+      Start-Sleep -Milliseconds 250
+    }
+  `) === "approved", "the native Windows confirmation");
   await until(
     () =>
       [next, `${next}.0`].includes(
