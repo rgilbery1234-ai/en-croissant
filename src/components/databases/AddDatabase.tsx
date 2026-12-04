@@ -189,8 +189,8 @@ function AddDatabase({
             <TextInput label={t("Common.Description")} {...form.getInputProps("description")} />
 
             <FileInput
-              label={t("Common.PGNFile")}
-              description={t("Databases.Add.ClickToSelectPGN")}
+              label="Chess database or PGN"
+              description="Select a DuckDB, SQLite, or PGN file."
               onClick={async () => {
                 const selected = await open({
                   multiple: true,
@@ -227,7 +227,9 @@ function AddDatabase({
                     form.setFieldValue(
                       "title",
                       capitalize(
-                        firstFilename.replaceAll(/[_-]/g, " ").replace(/\.pgn(\.(zst|bz2))?$/i, ""),
+                        firstFilename
+                          .replaceAll(/[_-]/g, " ")
+                          .replace(/\.(pgn(?:\.(?:zst|bz2))?|zip|duckdb|db3|sqlite3?)$/i, ""),
                       ),
                     );
                   }
@@ -275,7 +277,7 @@ function DatabaseCard({
   const [failure, setFailure] = useState<string>();
   const progressId = `db_${databaseId}`;
   const { clear, progress } = useProgress(progressId);
-  const incompatible = database.downloadLink?.split(/[?#]/)[0].toLowerCase().endsWith(".duckdb");
+  const converts = database.downloadLink?.split(/[?#]/)[0].toLowerCase().endsWith(".duckdb");
 
   async function downloadDatabase(url: string, name: string) {
     if (!validDatabaseName(name) || operation.inProgress) return;
@@ -333,22 +335,24 @@ function DatabaseCard({
               <Text size="xs">{formatNumber(database.player_count)}</Text>
             </Stack>
           </Group>
-          {incompatible && !initInstalled && (
-            <Alert color="orange" title="Requires a newer database format">
-              Export this database to PGN in En Croissant v0.16, then import the PGN in Chessora.
-            </Alert>
+          {converts && !initInstalled && (
+            <Text size="xs" c="dimmed">
+              Converts to SQLite after download. Large databases require additional disk space.
+            </Text>
           )}
           {failure && <Alert color="red">{failure}</Alert>}
           <Button
             fullWidth
             loading={inProgress}
-            disabled={incompatible || initInstalled || operation.inProgress}
+            disabled={initInstalled || operation.inProgress}
             onClick={() => void downloadDatabase(database.downloadLink!, database.title!)}
           >
             {initInstalled
               ? t("Common.Installed")
               : inProgress
-                ? `${t("Common.Downloading")} ${Math.floor(progress)}%`
+                ? progress === 100
+                  ? "Converting and validating database"
+                  : `${t("Common.Downloading")} ${Math.floor(progress)}%`
                 : t("Common.Install")}
           </Button>
         </Box>
