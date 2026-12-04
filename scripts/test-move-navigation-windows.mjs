@@ -152,7 +152,7 @@ async function benchmark(socket, stockfishPath, version) {
       3500,
     );
 
-  if (version === "0.15.9") {
+  if (version === "0.15.9" && process.env.CHESSORA_NAVIGATION_PREFLIGHT !== "1") {
     await board(fens[0]);
     const arrowCount = () =>
       evaluate(socket, 'document.querySelectorAll("#left svg.cg-shapes > g > g").length');
