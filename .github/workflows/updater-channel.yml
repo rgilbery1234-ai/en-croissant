@@ -69,7 +69,17 @@ jobs:
           set -euo pipefail
           assets="$RUNNER_TEMP/chessora-channel"
           pointer_url='https://github.com/rgilbery1234-ai/en-croissant/releases/download/chessora-stable/latest.json'
-          if gh release view chessora-stable --json isDraft > "$assets/pointer.json" 2>"$assets/pointer-error.txt"; then
+          if ! gh release view chessora-stable --json isDraft > "$assets/pointer.json" 2>"$assets/pointer-error.txt"; then
+            grep -Fx 'release not found' "$assets/pointer-error.txt"
+            gh release create chessora-stable --verify-tag --draft --prerelease --latest=false \
+              --title 'Chessora Stable update feed' \
+              --notes 'Chessora reads latest.json from this release to find the current signed Windows x64 update.'
+            gh release view chessora-stable --json isDraft > "$assets/pointer.json"
+          fi
+          if jq -e .isDraft "$assets/pointer.json" >/dev/null; then
+            gh release upload chessora-stable "$assets/latest.json" --clobber
+            gh release edit chessora-stable --draft=false --prerelease --latest=false
+          else
             curl -fsSL --retry 3 --output "$assets/previous.json" "$pointer_url"
             if cmp -s "$assets/latest.json" "$assets/previous.json"; then
               echo 'The verified manifest is already live.'
@@ -87,12 +97,6 @@ jobs:
           assert.ok(difference >= 0 && later[difference] > earlier[difference], 'The channel must advance to a newer version.');
           JS
             gh release upload chessora-stable "$assets/latest.json" --clobber
-          else
-            grep -Fx 'release not found' "$assets/pointer-error.txt"
-            gh release create chessora-stable "$assets/latest.json" \
-              --target "$(git rev-parse HEAD)" --prerelease --latest=false \
-              --title 'Chessora Stable update feed' \
-              --notes 'Chessora reads latest.json from this release to find the current signed Windows x64 update.'
           fi
           curl -fsSL --retry 4 --retry-all-errors --output "$assets/public.json" "$pointer_url"
           cmp "$assets/latest.json" "$assets/public.json"
