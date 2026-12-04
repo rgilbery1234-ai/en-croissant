@@ -2,7 +2,8 @@ param(
   [Parameter(Mandatory)][string]$Executable,
   [Parameter(Mandatory)][string]$Ready,
   [Parameter(Mandatory)][string]$Stop,
-  [Parameter(Mandatory)][string]$Samples
+  [Parameter(Mandatory)][string]$Samples,
+  [switch]$IncludeCpu
 )
 
 $ErrorActionPreference = 'Stop'
@@ -20,6 +21,13 @@ public sealed class ChessoraMemoryJob : IDisposable {
     const uint CreateSuspended = 4;
     const int ProcessIdList = 3;
     const int ExtendedLimits = 9;
+    const int BasicAccounting = 1;
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct Accounting {
+        public long UserTime, KernelTime, PeriodUserTime, PeriodKernelTime;
+        public uint PageFaults, TotalProcesses, ActiveProcesses, TerminatedProcesses;
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     struct BasicLimits {
@@ -120,7 +128,7 @@ public sealed class ChessoraMemoryJob : IDisposable {
         return Marshal.PtrToStructure<Limits>(buffer);
     }
 
-    public long[] Sample() {
+    public long[] Sample(bool includeCpu) {
         int ignored;
         if (!QueryInformationJobObject(job, ProcessIdList, buffer, 4096, out ignored))
             throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not list the Windows job processes.");
@@ -143,7 +151,14 @@ public sealed class ChessoraMemoryJob : IDisposable {
             }
         }
         var limits = ReadLimits();
-        return new long[] { count, workingSet, privateBytes, appWorkingSet, (long)limits.PeakJobMemory.ToUInt64() };
+        long cpu = 0;
+        if (includeCpu) {
+            if (!QueryInformationJobObject(job, BasicAccounting, buffer, Marshal.SizeOf<Accounting>(), out ignored))
+                throw new Win32Exception();
+            var totals = Marshal.PtrToStructure<Accounting>(buffer);
+            cpu = totals.UserTime + totals.KernelTime;
+        }
+        return new long[] { count, workingSet, privateBytes, appWorkingSet, (long)limits.PeakJobMemory.ToUInt64(), cpu };
     }
 
     public void Dispose() {
@@ -162,12 +177,16 @@ try {
     pid = $job.Pid
     cap = $job.Cap
     hostRam = (Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory
+    logicalProcessors = [Environment]::ProcessorCount
+    cpu = (Get-CimInstance Win32_Processor | Select-Object -First 1).Name.Trim()
   } | ConvertTo-Json -Compress
   [System.IO.File]::WriteAllText($Ready, $readyInfo)
   while (-not (Test-Path -LiteralPath $Stop)) {
-    $values = $job.Sample()
-    $writer.WriteLine(("{0},{1},{2},{3},{4},{5}" -f [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds(),
-        $values[0], $values[1], $values[2], $values[3], $values[4]))
+    $values = $job.Sample([bool]$IncludeCpu)
+    $sample = "{0},{1},{2},{3},{4},{5}" -f [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds(),
+        $values[0], $values[1], $values[2], $values[3], $values[4]
+    if ($IncludeCpu) { $sample = "$sample,$($values[5])" }
+    $writer.WriteLine($sample)
     Start-Sleep -Milliseconds 250
   }
 } finally {
