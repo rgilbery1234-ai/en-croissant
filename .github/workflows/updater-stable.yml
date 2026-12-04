@@ -12,6 +12,7 @@ jobs:
     if: >-
       github.repository == 'rgilbery1234-ai/en-croissant' &&
       startsWith(github.ref, 'refs/tags/chessora-v') &&
+      !contains(github.ref_name, '-channel.') &&
       vars.CHESSORA_STABLE_RELEASES_ENABLED == 'true' &&
       vars.CHESSORA_UPDATER_PUBLIC_KEY != ''
     environment: chessora-stable
