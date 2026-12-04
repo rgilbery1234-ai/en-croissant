@@ -221,22 +221,23 @@ async function benchmark(socket, stockfishPath, version) {
     if (label === "held right and left" && duration !== null) {
       assert.equal(result.maxAnimating > 0, duration > 0, "The animation setting must take effect.");
     }
+    if (label === "while Stockfish runs") assert.ok(result.maxAnimating > 0);
     rows.push({ label, duration, ...result });
     results[version].rows = rows;
     save();
   }
-  for (const duration of durations) {
-    if (duration != null) {
-      await evaluate(
-        socket,
-        `(() => {
+  const setAnimation = (duration) =>
+    evaluate(
+      socket,
+      `(() => {
         const value = JSON.stringify({enabled:${duration > 0},duration:${duration || 200}});
         localStorage.setItem("piece-animation", value);
         window.dispatchEvent(new StorageEvent("storage", {key:"piece-animation",newValue:value,storageArea:localStorage}));
         return true;
       })()`,
-      );
-    }
+    );
+  for (const duration of durations) {
+    if (duration != null) await setAnimation(duration);
     await run(
       "held right and left",
       duration,
@@ -304,6 +305,7 @@ async function benchmark(socket, stockfishPath, version) {
     );
   }
   if (stockfishPath) {
+    if (version !== "0.15.1") await setAnimation(200);
     const engine = "navigation-stockfish";
     const tab = "navigation-benchmark";
     const analysis = invoke(
