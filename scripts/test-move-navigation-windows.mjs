@@ -67,6 +67,7 @@ const helpers = `(() => {
     if (nav.running) {
       if (nav.previousFrame) nav.frames.push(now - nav.previousFrame);
       nav.previousFrame = now;
+      nav.maxAnimating = Math.max(nav.maxAnimating, document.querySelectorAll("#left cg-board piece.anim").length);
       if (nav.pending && boardFen() === nav.pending.fen) {
         nav.samples.push({ms: performance.now() - nav.pending.started});
         nav.pending = null;
@@ -194,7 +195,7 @@ async function benchmark(socket, stockfishPath, version) {
     await sleep(375);
     await evaluate(
       socket,
-      "document.activeElement?.blur(); Object.assign(window.navTest, {frames:[], samples:[], pending:null, previousFrame:null, running:true}); true",
+      "document.activeElement?.blur(); Object.assign(window.navTest, {frames:[], samples:[], pending:null, previousFrame:null, maxAnimating:0, running:true}); true",
     );
     await actions();
     await board(finalFen);
@@ -204,10 +205,13 @@ async function benchmark(socket, stockfishPath, version) {
       `(() => {
       const nav = window.navTest;
       nav.running = false;
-      return {frames:nav.frames, samples:nav.samples, final:nav.boardFen(), fades:document.querySelectorAll("#left cg-board piece.fading").length};
+      return {frames:nav.frames, samples:nav.samples, final:nav.boardFen(), maxAnimating:nav.maxAnimating, fades:document.querySelectorAll("#left cg-board piece.fading").length};
     })()`,
     );
     assert.equal(result.final, finalFen);
+    if (label === "held right and left" && duration !== null) {
+      assert.equal(result.maxAnimating > 0, duration > 0, "The animation setting must take effect.");
+    }
     rows.push({ label, duration, ...result });
     results[version].rows = rows;
     save();
