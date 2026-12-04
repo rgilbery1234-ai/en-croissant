@@ -1,7 +1,7 @@
 name: Chessora signed Stable release draft
 on:
   push:
-    tags: ['chessora-v*']
+    tags: ['chessora-v*', 'chessora-verify-v*']
 permissions:
   contents: read
 concurrency:
@@ -108,3 +108,19 @@ jobs:
               throw "Release asset is missing or incomplete: $($file.Name)"
             }
           }
+
+  verify:
+    if: >-
+      github.repository == 'rgilbery1234-ai/en-croissant' &&
+      startsWith(github.ref, 'refs/tags/chessora-verify-v')
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Verify the installed Stable updater against GitHub Releases
+        run: node scripts/test-stable-updater-windows.mjs

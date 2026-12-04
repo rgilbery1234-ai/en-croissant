@@ -84,10 +84,9 @@ switch (command) {
   case "version":
     process.stdout.write(appVersion());
     break;
-  case "set-test-version": {
-    const version = appVersion();
-    if (version !== "0.15.5" || arg !== "0.15.6")
-      throw new Error("Unexpected isolated test version.");
+  case "set-version": {
+    appVersion();
+    if (!arg || !semantic.test(arg)) throw new Error("Expected a three-part Chessora version.");
     for (const path of [packagePath, configPath])
       writeJson(path, { ...readJson(path), version: arg });
     writeFileSync(cargoPath, read(cargoPath).replace(rootVersion, `version = "${arg}"`));
