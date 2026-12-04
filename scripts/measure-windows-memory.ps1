@@ -4,7 +4,8 @@ param(
   [Parameter(Mandatory)][string]$Stop,
   [Parameter(Mandatory)][string]$Samples,
   [switch]$IncludeCpu,
-  [string]$InputPgn = ''
+  [string]$InputPgn = '',
+  [ValidateRange(8, 12)][int]$MemoryGiB = 8
 )
 
 $ErrorActionPreference = 'Stop'
@@ -171,7 +172,7 @@ public sealed class ChessoraMemoryJob : IDisposable {
 }
 '@
 
-$job = [ChessoraMemoryJob]::new($Executable, 8GB, $InputPgn)
+$job = [ChessoraMemoryJob]::new($Executable, $MemoryGiB * 1GB, $InputPgn)
 $writer = $null
 try {
   $writer = [System.IO.StreamWriter]::new($Samples, $false)

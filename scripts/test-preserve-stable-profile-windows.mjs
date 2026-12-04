@@ -8,6 +8,8 @@ import { connect, evaluate, invoke, until } from "./windows-webview.mjs";
 assert.equal(process.platform, "win32");
 assert.equal(process.env.GITHUB_ACTIONS, "true");
 const [stable, candidate, output, recovery] = process.argv.slice(2);
+const fromVersion = process.env.CHESSORA_PRESERVE_FROM ?? "0.15.8";
+const toVersion = process.env.CHESSORA_PRESERVE_TO ?? "0.15.9";
 const profile = join(process.env.APPDATA, "io.github.rgilbery1234.chessora");
 const source = join(profile, "Preview acceptance");
 const executable = join(process.env.LOCALAPPDATA, "Chessora", "chessora.exe");
@@ -107,7 +109,7 @@ writeFileSync(sidecar, JSON.stringify({ type: "repertoire", tags: ["Preview acce
 let before;
 let stats;
 let modified;
-await withInstallation(stable, "0.15.8", 41786, async (socket) => {
+await withInstallation(stable, fromVersion, 41786, async (socket) => {
   mkdirSync(engineDir, { recursive: true });
   writeFileSync(
     engineFile,
@@ -150,17 +152,17 @@ async function confirmPreservation(socket) {
     before,
   );
 }
-await withInstallation(candidate, "0.15.9", 41787, confirmPreservation);
+await withInstallation(candidate, toVersion, 41787, confirmPreservation);
 if (recovery === "--recovery") {
-  await withInstallation(stable, "0.15.8", 41788, confirmPreservation);
+  await withInstallation(stable, fromVersion, 41788, confirmPreservation);
 }
 mkdirSync(output, { recursive: true });
 writeFileSync(
   join(output, "stable-profile-preserved.json"),
   JSON.stringify(
     {
-      from: "0.15.8",
-      to: "0.15.9",
+      from: fromVersion,
+      to: toVersion,
       database: true,
       indexReused: true,
       repertoire: true,
@@ -168,7 +170,7 @@ writeFileSync(
       boardPreferences: true,
       updatePreferences: true,
       engineConfiguration: true,
-      ...(recovery === "--recovery" && { recoveryVersion: "0.15.8" }),
+      ...(recovery === "--recovery" && { recoveryVersion: fromVersion }),
     },
     null,
     2,

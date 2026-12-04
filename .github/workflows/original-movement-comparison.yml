@@ -1,0 +1,56 @@
+name: Compare original Chessground movement on Windows
+on:
+  push:
+    branches: [test/original-movement]
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  compare:
+    if: github.repository == 'rgilbery1234-ai/en-croissant'
+    runs-on: windows-2022
+    timeout-minutes: 105
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [offline, gigabase]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: '10.32.1'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@v4
+        with:
+          name: Chessora-0.15.10-Windows-x64-preview
+          run-id: 47420490716
+          github-token: ${{ github.token }}
+          path: preview
+      - name: Download the two verified reference installers
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          curl.exe -fsSL --retry 3 -o upstream.exe https://github.com/franciscoBSalgueiro/en-croissant/releases/download/v0.15.1/en-croissant_0.15.1_x64-setup.exe
+          if ((Get-FileHash upstream.exe -Algorithm SHA256).Hash -ne '47e09ae4bf6db2f41bca4f82c23efc578148bbbcc91fa114300cb8f65f8a0219') { throw 'Upstream installer checksum mismatch.' }
+          curl.exe -fsSL --retry 3 -o stable.exe https://github.com/rgilbery1234-ai/en-croissant/releases/download/chessora-v0.15.9/Chessora_0.15.9_x64-setup.exe
+          if ((Get-FileHash stable.exe -Algorithm SHA256).Hash -ne '832e3c88c50825181bbfc6500e3f3b38d012da64eafa0a1fdfc0073e599720b9') { throw 'Stable installer checksum mismatch.' }
+      - name: Compare recorded movement and frame timing
+        run: node scripts/test-original-movement-windows.mjs upstream.exe stable.exe preview/Chessora_0.15.10_x64-setup.exe movement-results ${{ matrix.mode }}
+      - name: Check the installed preview with an existing Stable profile
+        if: matrix.mode == 'offline'
+        env:
+          CHESSORA_PRESERVE_FROM: '0.15.9'
+          CHESSORA_PRESERVE_TO: '0.15.10'
+        run: node scripts/test-preserve-stable-profile-windows.mjs stable.exe preview/Chessora_0.15.10_x64-setup.exe movement-results
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: original-movement-${{ matrix.mode }}
+          path: movement-results/
