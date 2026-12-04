@@ -81,6 +81,12 @@ for (const [color, line] of Object.entries(repertoire)) {
   writeFileSync(join(documents, event + ".pgn"), pgn);
   writeFileSync(join(documents, event + ".info"), '{"type":"repertoire","tags":[]}');
 }
+for (const label of ["idle", "under-search"]) {
+  const name = "Navigation " + label;
+  const pgn = readFileSync(join(documents, "Coverage White.pgn"), "utf8").replace("Coverage White", name);
+  writeFileSync(join(documents, name + ".pgn"), pgn);
+  writeFileSync(join(documents, name + ".info"), '{"type":"repertoire","tags":[]}');
+}
 
 const digest = async (file) => {
   const hash = createHash("sha256");
@@ -103,6 +109,10 @@ function resourceUsage(sampleFile, start, end) {
   if (!window.length) return null;
   const max = (column) => Math.max(...window.map((row) => row[column]));
   const cpuSeconds = (last[6] - first[6]) / 1e7;
+  const cores = window.slice(1).flatMap((row, i) => {
+    const previous = window[i];
+    return row[0] > previous[0] ? [(row[6] - previous[6]) / 1e4 / (row[0] - previous[0])] : [];
+  });
   return {
     samples: window.length,
     durationMs: end - start,
@@ -113,6 +123,7 @@ function resourceUsage(sampleFile, start, end) {
     peakJobCommitSinceLaunchMiB: mib(max(5)),
     cpuSeconds,
     meanCores: last[0] > first[0] ? cpuSeconds * 1000 / (last[0] - first[0]) : null,
+    peakSampledCores: cores.length ? Math.max(...cores) : null,
   };
 }
 
@@ -218,7 +229,7 @@ const click = (socket, selector, label = null) => until(() => browser(socket, (s
   return true;
 }, selector, label), label ?? selector, 25_000);
 
-async function openRepertoire(socket, color, database) {
+async function openRepertoire(socket, name, database) {
   await browser(socket, (directory, db, minimum) => {
     sessionStorage.clear();
     localStorage.setItem("document-dir", JSON.stringify(directory));
@@ -227,12 +238,11 @@ async function openRepertoire(socket, color, database) {
     location.reload();
   }, documents, database, mode === "gigabase" ? 50 : 2);
   await click(socket, 'a[href="/files"]');
-  await click(socket, "span, p", "Coverage " + color);
+  await click(socket, "span, p", name);
   await until(() => evaluate(socket,
     '[...document.querySelectorAll("button")].some(b=>b.getClientRects().length && b.textContent.trim()==="e4")',
   ), "the native PGN preview", 30_000);
   await click(socket, "button:has(.tabler-icon-zoom-check)");
-  await click(socket, '[role="tab"]', "Practice");
 }
 function alias(app, label) {
   const path = join(work, app.name + "-" + label + (app === stable ? ".db3" : ".duckdb"));
@@ -342,7 +352,10 @@ const key = (socket, direction, type, repeat = false) => {
   });
 };
 async function navigation(socket, app, path, underSearch) {
-  await click(socket, '#bottomRight button:has(.tabler-icon-chevrons-left)');
+  // In the upstream compact layout the move controls are visible only on the Moves tab.
+  if (app === native) await click(socket, '[role="tab"]', "Moves");
+  await click(socket, 'button:has(.tabler-icon-chevrons-left)');
+  await browser(socket, () => document.activeElement?.blur());
   const positions = ruyFens.map((item) => item.split(" ", 1)[0]);
   const initial = await browser(socket, boardObservation, navSteps.map((step) => positions[step]));
   assert.equal(initial, positions[0]);
@@ -389,6 +402,7 @@ if (mode === "gigabase") {
   const begun = Date.now();
   execFileSync("curl.exe", ["-fsSL", "--retry", "3", "--output", nativeFile, gigabase], { timeout: 20 * 60_000 });
   initialHash = await digest(nativeFile);
+  assert.equal(initialHash, "982242d86f16e72eb6bbf5fdf4ec3dc969615fde765b18935df82b15ae8be91a");
   report.source = { bytes: statSync(nativeFile).size, sha256: initialHash, downloadAndHashMs: Date.now() - begun };
   console.log("Downloaded complete candidate Gigabase: " + JSON.stringify(report.source));
   save();
@@ -476,7 +490,8 @@ async function collect(app) {
     const file = alias(app, color);
     await record(app, "coverage " + color, async () => {
       await withApp(app, "coverage-" + color, async (socket, samples) => {
-        await openRepertoire(socket, color, null);
+        await openRepertoire(socket, "Coverage " + color, null);
+        await click(socket, '[role="tab"]', "Practice");
         if (app === stable) await profileSearches(socket);
         await coverage(socket, app, samples, color, data, file);
         if (app === stable) data.coverage[color].profile = await evaluate(socket, "window.searchProfile");
@@ -489,7 +504,7 @@ async function collect(app) {
     const label = active ? "under-search" : "idle";
     await record(app, "navigation " + label, async () => {
       await withApp(app, "navigation-" + label, async (socket) => {
-        await openRepertoire(socket, "White", null);
+        await openRepertoire(socket, "Navigation " + label, null);
         data.navigation[label] = await navigation(socket, app, file, active);
         save();
       });
