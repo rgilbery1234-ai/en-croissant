@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        dataset: ${{ fromJSON(contains(github.event.head_commit.message, '[fixture only]') && '["fixture"]' || '["fixture","gigabase"]') }}
+        dataset: ${{ fromJSON(contains(github.event.head_commit.message, '[fixture only]') && '["fixture"]' || contains(github.event.head_commit.message, '[native navigation only]') && '["native-navigation"]' || '["fixture","gigabase"]') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -38,7 +38,11 @@ jobs:
             throw 'Chessora 0.15.10 installer checksum mismatch.'
           }
       - name: Compare both real Windows applications under the 8 GiB process-tree limit
+        if: matrix.dataset != 'native-navigation'
         run: node scripts/test-database-v2-windows.mjs upstream.exe chessora-stable.exe benchmark-results ${{ matrix.dataset }}
+      - name: Verify loaded native navigation without repeating the SQLite conversion
+        if: matrix.dataset == 'native-navigation'
+        run: node scripts/test-database-v2-windows.mjs upstream.exe chessora-stable.exe benchmark-results gigabase native-navigation
       - uses: actions/upload-artifact@v4
         if: always()
         with:

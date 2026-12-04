@@ -21,8 +21,9 @@ import { connect, evaluate, invoke, until, webViewCommand } from "./windows-webv
 
 assert.equal(process.platform, "win32");
 assert.equal(process.env.GITHUB_ACTIONS, "true", "Use a disposable Windows runner.");
-const [upstreamInstaller, stableInstaller, directory, mode] = process.argv.slice(2);
+const [upstreamInstaller, stableInstaller, directory, mode, focus] = process.argv.slice(2);
 assert.ok(["fixture", "gigabase"].includes(mode));
+assert.ok(focus === undefined || (focus === "native-navigation" && mode === "gigabase"));
 const output = resolve(directory);
 const work = join(process.env.RUNNER_TEMP, "Database v2 benchmark");
 const documents = join(work, "Repertoires");
@@ -441,6 +442,22 @@ await withApp(native, "prepare", async (socket, samples, hardware) => {
   save();
 });
 initialHash ??= await digest(nativeFile);
+if (focus === "native-navigation") {
+  const data = report.runs[native.version] = { coverage: {}, navigation: {} };
+  const file = alias(native, "navigation");
+  for (const active of [false, true]) {
+    const label = active ? "under-search" : "idle";
+    await withApp(native, "navigation-" + label, async (socket) => {
+      await openRepertoire(socket, "Navigation " + label, null);
+      data.navigation[label] = await navigation(socket, native, file, active);
+      save();
+    });
+  }
+  assert.equal(await digest(nativeFile), initialHash);
+  report.sourcesPreserved = true;
+  save();
+  process.exit(0);
+}
 install(stable);
 await withApp(stable, "prepare", async (socket, samples, hardware) => {
   const start = Date.now();
