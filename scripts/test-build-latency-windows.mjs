@@ -247,11 +247,17 @@ async function checkBuildUi(socket) {
       if (!button) throw new Error("Missing move control");
       button.click();
       let spinner = false;
+      let boardMs;
+      const target = ${JSON.stringify(heading === "Your response" ? "e2" : "e4")};
       while (performance.now() - started < 15000) {
         const panel = document.querySelector("#topRight");
-        if (!panel.innerText.includes("Your response") && !panel.innerText.includes("Opponent's moves")) spinner = true;
-        if (panel.innerText.includes(${JSON.stringify(heading)})) {
-          return { ms: performance.now() - started, spinner };
+        const text = panel.innerText;
+        if (!text.includes("Your response") && !text.includes("Opponent's moves") &&
+            text.includes("Loading position data...")) spinner = true;
+        if (boardMs === undefined && Array.from(document.querySelectorAll("#left cg-board piece.white.pawn"))
+            .some(piece => !piece.cgFading && piece.cgKey === target)) boardMs = performance.now() - started;
+        if (boardMs !== undefined && text.includes(${JSON.stringify(heading)})) {
+          return { ms: performance.now() - started, boardMs, spinner };
         }
         await new Promise(resolve => requestAnimationFrame(resolve));
       }
