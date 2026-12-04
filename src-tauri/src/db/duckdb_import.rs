@@ -92,7 +92,7 @@ SELECT to_json(struct_pack(
   ),
   moves := CASE WHEN fen IS NULL THEN to_pgn(movedata) ELSE to_pgn(movedata, fen) END,
   annotations := hex(annotations)
-)) FROM games;
+)) FROM games
 "#;
 
 pub(super) fn export_pgn(input: &Path, output: &Path, app: &tauri::AppHandle) -> Result<usize, Error> {
@@ -103,46 +103,62 @@ pub(super) fn export_pgn(input: &Path, output: &Path, app: &tauri::AppHandle) ->
         return Err(io::Error::new(io::ErrorKind::NotFound, "This build is missing the DuckDB import tools.").into());
     }
     let diagnostics = output.with_extension("log");
-    let mut command = Command::new(exe);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000);
-    }
     let init = if cfg!(windows) { "NUL" } else { "/dev/null" };
     let setup = format!(
         "SET autoinstall_known_extensions=false; SET autoload_known_extensions=false; \
         SET threads=2; SET memory_limit='256MB'; LOAD '{}'; SET enable_external_access=false;",
-        extension.to_string_lossy().replace(''', "''")
+        extension.to_string_lossy().replace('\'', "''")
     );
-    let mut child = command
-        .args(["-init", init, "-no-stdin", "-no-agent", "-batch", "-list", "-noheader", "-bail", "-unsigned", "-readonly"])
-        .arg(input)
-        .args(["-cmd", &setup, "-c", EXPORT])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(File::create(&diagnostics)?)
-        .spawn()?;
-    let stdout = child.stdout.take().expect("child stdout was piped");
-    let exported = (|| -> Result<usize, Error> {
-        let mut writer = zstd::stream::write::Encoder::new(File::create(output)?, 1)?;
-        let mut count = 0;
-        for line in BufReader::new(stdout).lines() {
-            let game = serde_json::from_str(&line?).map_err(io::Error::from)?;
+    let query = |sql: &str, consume: &mut dyn FnMut(String) -> Result<(), Error>| -> Result<(), Error> {
+        let mut command = Command::new(&exe);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x08000000);
+        }
+        let mut child = command
+            .args(["-init", init, "-no-stdin", "-no-agent", "-batch", "-list", "-noheader", "-bail", "-unsigned", "-readonly"])
+            .arg(input)
+            .args(["-cmd", &setup, "-c", sql])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(File::create(&diagnostics)?)
+            .spawn()?;
+        let stdout = child.stdout.take().expect("child stdout was piped");
+        let read = BufReader::new(stdout).lines().try_for_each(|line| consume(line?));
+        if read.is_err() {
+            let _ = child.kill();
+        }
+        if !child.wait()?.success() && read.is_ok() {
+            let mut message = String::new();
+            use std::io::Read;
+            File::open(&diagnostics)?.take(4096).read_to_string(&mut message)?;
+            return Err(super::install::invalid(&format!("Could not read the En Croissant DuckDB database: {message}")));
+        }
+        read
+    };
+
+    // Reopen between groups to release native allocations and keep the CLI result bounded.
+    const BATCH: i64 = 250_000;
+    let mut batches = Vec::new();
+    query(&format!("SELECT DISTINCT floor(id::BIGINT / {BATCH})::BIGINT FROM games ORDER BY 1"), &mut |line| {
+        let batch = line.parse::<i64>()?;
+        batches.push(batch);
+        Ok(())
+    })?;
+
+    let mut writer = zstd::stream::write::Encoder::new(File::create(output)?, 1)?;
+    let mut count = 0;
+    for batch in batches {
+        let start = batch * BATCH;
+        let end = start + BATCH;
+        query(&format!("{EXPORT} WHERE id >= {start} AND id < {end}"), &mut |line| {
+            let game = serde_json::from_str(&line).map_err(io::Error::from)?;
             write_game(&mut writer, game)?;
             count += 1;
-        }
-        writer.finish()?;
-        Ok(count)
-    })();
-    if exported.is_err() {
-        let _ = child.kill();
+            Ok(())
+        })?;
     }
-    if !child.wait()?.success() && exported.is_ok() {
-        let mut message = String::new();
-        use std::io::Read;
-        File::open(diagnostics)?.take(4096).read_to_string(&mut message)?;
-        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("Could not read the En Croissant DuckDB database: {message}")).into());
-    }
-    exported
+    writer.finish()?;
+    Ok(count)
 }
