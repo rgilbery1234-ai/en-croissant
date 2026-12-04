@@ -125,6 +125,25 @@ async function withApp(app, phase, workWith, memoryGiB = 8) {
     assert.equal(await invoke(socket, "plugin:app|version", {}), app.version);
     console.log(`Started ${app.label} for ${phase} with a ${memoryGiB} GiB process-tree cap.`);
     return await workWith(socket, hardware);
+  } catch (error) {
+    if (socket?.readyState === WebSocket.OPEN) {
+      const shot = await webViewCommand(socket, "Page.captureScreenshot", {}, 8000).catch(
+        () => null,
+      );
+      if (shot)
+        writeFileSync(join(output, `${scenario}-failure.png`), Buffer.from(shot.data, "base64"));
+      const state = await evaluate(
+        socket,
+        `({
+        board:window.movementTest?.fen(), inputs:window.movementTest?.inputs,
+        build:document.querySelector("#topRight")?.innerText?.slice(0,800),
+      })`,
+        5000,
+      ).catch(() => null);
+      if (state)
+        writeFileSync(join(output, `${scenario}-failure.json`), JSON.stringify(state, null, 2));
+    }
+    throw error;
   } finally {
     socket?.close();
     writeFileSync(stop, "");
