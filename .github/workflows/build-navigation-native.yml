@@ -71,3 +71,31 @@ jobs:
         with:
           name: chessora-stable-profile-preservation
           path: navigation-results/
+
+  gigabase:
+    runs-on: windows-2022
+    timeout-minutes: 105
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: '10.32.1'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@v4
+        with:
+          name: Chessora-0.15.9-Windows-x64-preview
+          run-id: 47398017538
+          github-token: ${{ github.token }}
+          path: preview
+      - run: node scripts/test-build-latency-windows.mjs preview/Chessora_0.15.9_x64-setup.exe 0.15.9 latency-results
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build-latency-candidate
+          path: latency-results/

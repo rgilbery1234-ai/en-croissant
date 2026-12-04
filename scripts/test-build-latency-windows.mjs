@@ -6,7 +6,7 @@ import { createReadStream, mkdirSync, readFileSync, statSync, writeFileSync } fr
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Chess } from "chessops/chess";
-import { makeFen } from "chessops/fen";
+import { makeFen, parseFen } from "chessops/fen";
 import { parseSan } from "chessops/san";
 import { connect, evaluate, invoke, until } from "./windows-webview.mjs";
 
@@ -52,7 +52,7 @@ const cases = [
     fen: ruy[ply],
   })),
   { label: "Rare flank opening", fen: fens("h4 a5 Rh3 Ra6").at(-1) },
-  { label: "Unmatched custom position", fen: "QQ6/8/1QQ5/8/8/8/4K3/7k w - - 0 1" },
+  { label: "Unmatched custom position", fen: "QQ6/8/1QQ5/8/8/7k/4K3/8 w - - 0 1" },
   ...transpositions.map((fen, n) => ({ label: `Transposition ${n + 1}`, fen })),
   { label: "Result filter", fen: ruy[4], filters: { wanted_result: "whitewon" } },
   {
@@ -62,6 +62,7 @@ const cases = [
   },
   { label: "Player filter", fen: ruy[4], filters: { player1: 1 } },
 ];
+for (const { fen } of cases) Chess.fromSetup(parseFen(fen).unwrap()).unwrap();
 const root = cases[0];
 const startApp = async (name, port) => {
   const prefix = join(suite, `${version}-${name}`);
@@ -155,6 +156,7 @@ async function runCases(socket, list, phase) {
       games: stats.reduce((total, move) => total + move.white + move.draw + move.black, 0),
       stats: stats.sort((a, b) => a.move.localeCompare(b.move)),
     });
+    console.log(`${id} ${test.label}: ${rows.at(-1).ms} ms, ${rows.at(-1).games} games`);
   }
   return rows;
 }
