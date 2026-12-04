@@ -29,6 +29,38 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Check out the approved annotated release tag
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($env:GITHUB_REF_NAME -notmatch '^(chessora-v(\d+\.\d+\.\d+))(?:-build\.\d+)?$') {
+            throw 'Expected a version tag or a release workflow retry tag.'
+          }
+          $tag = $Matches[1]
+          $version = $Matches[2]
+          if ([version]$version -le [version]'0.15.6') { throw 'Stable must supersede the edition test installers.' }
+          # Actions checkout can place a lightweight local ref at the trigger tag.
+          $verifiedRef = "refs/chessora-release/$tag"
+          git fetch --no-tags origin "refs/tags/${tag}:${verifiedRef}"
+          if ((git cat-file -t $verifiedRef) -ne 'tag') { throw 'An annotated version tag is required.' }
+          $commit = git rev-parse "${verifiedRef}^{commit}"
+          $baseline = git ls-remote origin refs/heads/chessora/animation-edition
+          if (($baseline -split '\s+')[0] -ne $commit) {
+            throw 'The version tag must point to the current reviewed Chessora baseline.'
+          }
+          $tags = git ls-remote --tags origin 'refs/tags/chessora-v*'
+          foreach ($line in $tags) {
+            if ($line -match 'refs/tags/chessora-v(\d+\.\d+\.\d+)(\^\{\})?$' -and [version]$Matches[1] -gt [version]$version) {
+              throw 'Release version must exceed all previous Chessora Stable tags.'
+            }
+          }
+          git checkout --detach $commit
+          if ((node scripts/updater-release.mjs version) -ne $version) {
+            throw 'The package version must match the approved release tag.'
+          }
+          git for-each-ref --format="%(contents)" $verifiedRef | Set-Content "$env:RUNNER_TEMP/chessora-release-notes.txt"
+          "CHESSORA_VERSION=$version" >> $env:GITHUB_ENV
+          "CHESSORA_TAG=$tag" >> $env:GITHUB_ENV
       - uses: pnpm/action-setup@v4
         with:
           version: 10.32.1
@@ -45,29 +77,6 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint:ci
       - run: pnpm test
-      - name: Require a new approved Chessora baseline version
-        shell: pwsh
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          $version = node scripts/updater-release.mjs version
-          if ([version]$version -le [version]"0.15.6") { throw "Stable must supersede the edition test installers." }
-          $tag = "chessora-v$version"
-          $commit = git rev-parse HEAD
-          $baseline = git ls-remote origin refs/heads/chessora/animation-edition
-          if ($env:GITHUB_REF_NAME -ne $tag -or ($baseline -split "\s+")[0] -ne $commit) {
-            throw 'The version tag must point to the current reviewed Chessora baseline.'
-          }
-          git fetch origin "refs/tags/${tag}:refs/tags/${tag}"
-          if ((git cat-file -t "refs/tags/$tag") -ne 'tag') { throw 'An annotated version tag is required.' }
-          $published = git ls-remote --tags origin 'refs/tags/chessora-v*'
-          foreach ($line in $published) {
-            if ($line -match 'refs/tags/chessora-v(\d+\.\d+\.\d+)(\^\{\})?$' -and [version]$Matches[1] -gt [version]$version) {
-              throw 'Release version must exceed all previous Chessora Stable tags.'
-            }
-          }
-          git for-each-ref --format="%(contents)" "refs/tags/$tag" | Set-Content "$env:RUNNER_TEMP/chessora-release-notes.txt"
-          "CHESSORA_VERSION=$version" >> $env:GITHUB_ENV
-          "CHESSORA_TAG=$tag" >> $env:GITHUB_ENV
       - run: ./scripts/prepare-database-tools.ps1
       - name: Build and sign the NSIS installer
         shell: pwsh
