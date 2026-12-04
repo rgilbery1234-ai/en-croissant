@@ -233,21 +233,43 @@ let databaseHash;
 try {
   results.environment = current.job;
   const { socket } = current;
-  const imported = Date.now();
-  await invoke(
-    socket,
-    "install_reference_database",
-    {
-      id: "gigabase-benchmark",
-      source: gigabase,
-      destination: database,
-      title: "Gigabase",
-      description: null,
-      extraSources: null,
-      remote: true,
-    },
-    75 * 60_000,
+  const installDatabase = (id, source, path, remote, timeout) =>
+    invoke(
+      socket,
+      "install_reference_database",
+      {
+        id,
+        source,
+        destination: path,
+        title: id,
+        description: null,
+        extraSources: null,
+        remote,
+      },
+      timeout,
+    );
+
+  // Check the job limit, the repertoire picker and the Build selectors before the long import.
+  const preflight = join(suite, "Preflight.db3");
+  await installDatabase("Preflight", pgn, preflight, false, 60_000);
+  await openRepertoire(socket, preflight);
+  await click(socket, '[role="tab"]', "Build");
+  await until(
+    () => existsSync(join(suite, "Preflight.ecsi")),
+    "Build to index the local preflight repertoire",
   );
+  await until(
+    () => evaluate(socket, 'document.body.innerText.includes("Your response")'),
+    "Build to display preflight opening stats",
+  );
+  await click(socket, "#bottomRight button", "e4");
+  await click(socket, "button:has(.tabler-icon-chevrons-left)");
+  await click(socket, '[role="tab"]', "Train");
+  console.log("Installed Build UI and memory-limit preflight passed.");
+
+  const imported = Date.now();
+  console.log("Downloading and converting the live Gigabase.");
+  await installDatabase("Gigabase", gigabase, database, true, 75 * 60_000);
   const info = await invoke(socket, "get_db_info", { file: database });
   if (info.game_count !== expectedGames)
     throw new Error(`Unexpected Gigabase size: ${info.game_count} games.`);
@@ -428,6 +450,8 @@ if (baselineKit) {
       true`,
     );
     let status = "timed out after two minutes";
+    let sawLoading = false;
+    let moved = false;
     const deadline = Date.now() + 120_000;
     while (Date.now() < deadline) {
       const usage = memory(baseline, start);
@@ -435,18 +459,40 @@ if (baselineKit) {
         status = "stopped at the 6 GiB process-tree commit threshold";
         break;
       }
-      const loaded = await evaluate(
+      const view = await evaluate(
         socket,
-        'document.body.innerText.includes("Your response")',
+        `(() => {
+        const text = document.querySelector("#topRight").innerText;
+        const loading = text.includes("Loading position data...");
+        const loaded = text.includes("Opponent's moves") || text.includes("Your response");
+        return { loading, loaded };
+      })()`,
         2000,
-      ).catch(() => false);
-      if (loaded) {
+      ).catch(() => null);
+      sawLoading ||= Boolean(view?.loading);
+      if (view?.loading && !moved) {
+        // Recreate the case where the board search and coverage search target different FENs.
+        moved = true;
+        await evaluate(
+          socket,
+          `[...document.querySelectorAll("#bottomRight button")]
+          .find(button => button.textContent.trim() === "e4")?.click()`,
+          2000,
+        ).catch(() => {});
+      }
+      if (sawLoading && view?.loaded && existsSync(index)) {
         status = "opening statistics appeared";
         break;
       }
       await sleep(500);
     }
-    results.baseline = { observedMs: Date.now() - start, status, memory: memory(baseline, start) };
+    results.baseline = {
+      observedMs: Date.now() - start,
+      status,
+      sawLoading,
+      movedDuringIndexing: moved,
+      memory: memory(baseline, start),
+    };
     console.log(`Original Build comparison: ${JSON.stringify(results.baseline)}`);
   } finally {
     await baseline.close();
