@@ -121,7 +121,8 @@ public static class UpdateConfirmation {
     static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
     public static bool Approve(uint processId) {
         var dialog = FindWindow(null, "Restart Chessora");
-        if (dialog == IntPtr.Zero || GetWindowThreadProcessId(dialog, out uint owner) == 0 || owner != processId) return false;
+        uint owner;
+        if (dialog == IntPtr.Zero || GetWindowThreadProcessId(dialog, out owner) == 0 || owner != processId) return false;
         var yes = GetDlgItem(dialog, 6);
         return yes != IntPtr.Zero && PostMessage(yes, 0x00f5, IntPtr.Zero, IntPtr.Zero);
     }
