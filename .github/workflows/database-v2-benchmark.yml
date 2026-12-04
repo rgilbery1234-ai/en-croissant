@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        dataset: [fixture, gigabase]
+        dataset: ${{ fromJSON(contains(github.event.head_commit.message, '[fixture only]') && '["fixture"]' || '["fixture","gigabase"]') }}
     steps:
       - uses: actions/checkout@v4
         with:

@@ -305,7 +305,7 @@ async function coverage(socket, app, samples, color, data, file) {
 
 function boardObservation(fens) {
   const roles = { pawn: "p", knight: "n", bishop: "b", rook: "r", queen: "q", king: "k" };
-  const board = document.querySelector("#left cg-board") ?? document.querySelector("cg-board");
+  const board = [...document.querySelectorAll("#left cg-board")].find((node) => node.getClientRects().length);
   function fen() {
     const squares = new Map();
     for (const el of board.querySelectorAll("piece")) {
@@ -353,9 +353,14 @@ const key = (socket, direction, type, repeat = false) => {
 };
 async function navigation(socket, app, path, underSearch) {
   // In the upstream compact layout the move controls are visible only on the Moves tab.
-  if (app === native) await click(socket, '[role="tab"]', "Moves");
-  await click(socket, 'button:has(.tabler-icon-chevrons-left)');
-  await browser(socket, () => document.activeElement?.blur());
+  if (app === native) {
+    await click(socket, '[role="tab"]', "Moves");
+    await click(socket, 'button:has(.tabler-icon-chevrons-left)');
+    await browser(socket, () => document.activeElement?.blur());
+  } else {
+    await click(socket, '[role="tab"]', "Practice");
+    await click(socket, '#bottomRight button:has(.tabler-icon-chevrons-left)');
+  }
   const positions = ruyFens.map((item) => item.split(" ", 1)[0]);
   const initial = await browser(socket, boardObservation, navSteps.map((step) => positions[step]));
   assert.equal(initial, positions[0]);
