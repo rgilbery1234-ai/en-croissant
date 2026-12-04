@@ -1,0 +1,38 @@
+name: Profile the existing Chessora Windows test installer
+on:
+  push:
+    branches: [test/build-mode-memory-native]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  gigabase:
+    if: github.repository == 'rgilbery1234-ai/en-croissant'
+    runs-on: windows-2022
+    timeout-minutes: 125
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          name: Chessora-animation-edition-windows-x64
+          run-id: 47276054485
+          github-token: ${{ github.token }}
+          path: preview-kit
+      - uses: actions/download-artifact@v4
+        with:
+          name: Chessora-animation-edition-windows-x64
+          run-id: 47254896048
+          github-token: ${{ github.token }}
+          path: baseline-kit
+      - name: Profile the installed app with the live Gigabase and an 8 GiB job limit
+        run: node scripts/test-build-memory-windows.mjs preview-kit baseline-kit memory-results
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Chessora-Gigabase-Windows-memory-profile
+          path: memory-results/
