@@ -1,0 +1,36 @@
+name: Exercise native update confirmation with the isolated preview
+on:
+  push:
+    branches: [test/stable-verifier-windows]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  smoke:
+    if: github.repository == 'rgilbery1234-ai/en-croissant'
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          name: Chessora-animation-edition-windows-x64
+          run-id: 47280201723
+          github-token: ${{ github.token }}
+          path: preview-kit
+      - name: Run the native confirmation and data-retention smoke test
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $server = Start-Process node -ArgumentList 'preview-kit/feed/serve-update-test.mjs' -PassThru
+          try {
+            $env:GITHUB_REF_NAME = 'chessora-verify-v0.15.5-to-v0.15.6'
+            node scripts/test-stable-verification-fixture.mjs
+          } finally {
+            Stop-Process -Id $server.Id -ErrorAction SilentlyContinue
+          }
