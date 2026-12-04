@@ -81,6 +81,7 @@ try {
   });
   assert.ok(moves.some((move) => move.move === "e4"));
   const original = [pgn, database, index].map((file) => digest(readFileSync(file)));
+  await evaluate(socket, 'sessionStorage.removeItem("database-conversion-state"); location.reload(); true');
 
   const click = (label) =>
     until(
