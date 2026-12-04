@@ -1,0 +1,45 @@
+name: Compare original repertoire coverage on native Windows
+on:
+  push:
+    branches: [test/repertoire-coverage]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare:
+    if: github.repository == 'rgilbery1234-ai/en-croissant'
+    runs-on: windows-2022
+    timeout-minutes: 105
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [fixture]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          name: Chessora-0.15.10-Windows-x64-preview
+          run-id: 47420490716
+          github-token: ${{ github.token }}
+          path: candidate
+      - name: Download and check the upstream 0.15.1 installer
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          curl.exe -fsSL --retry 3 -o upstream.exe https://github.com/franciscoBSalgueiro/en-croissant/releases/download/v0.15.1/en-croissant_0.15.1_x64-setup.exe
+          if ((Get-FileHash upstream.exe -Algorithm SHA256).Hash -ne '47e09ae4bf6db2f41bca4f82c23efc578148bbbcc91fa114300cb8f65f8a0219') {
+            throw 'Original En Croissant installer checksum mismatch.'
+          }
+      - name: Test repertoire edits and coverage using installed applications
+        run: node scripts/test-repertoire-coverage-windows.mjs upstream.exe candidate/Chessora_0.15.10_x64-setup.exe coverage-results ${{ matrix.mode }} investigate
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: chessora-coverage-${{ matrix.mode }}
+          path: coverage-results/
+          if-no-files-found: error
