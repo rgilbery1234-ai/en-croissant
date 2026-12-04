@@ -210,15 +210,11 @@ try {
   if (!manifest.notes || update?.body !== manifest.notes)
     throw new Error("The installed app did not receive the expected release notes.");
   const bytesRid = await download(update.rid);
-  socket.send(
-    JSON.stringify({
-      id: ++nextId,
-      method: "Runtime.evaluate",
-      params: {
-        expression: `window.__TAURI_INTERNALS__.invoke("plugin:updater|install", { updateRid: ${update.rid}, bytesRid: ${bytesRid} })`,
-      },
-    }),
-  );
+  // Installation closes the WebView, so the executable and restart checks confirm completion.
+  void evaluate(
+    socket,
+    `window.__TAURI_INTERNALS__.invoke("plugin:updater|install", { updateRid: ${update.rid}, bytesRid: ${bytesRid} })`,
+  ).catch(() => {});
   await until(() => {
     const data = execFileSync(
       "pwsh",

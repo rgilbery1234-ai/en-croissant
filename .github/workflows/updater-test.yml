@@ -88,10 +88,25 @@ jobs:
           path: update-kit/
           if-no-files-found: error
       - name: Test Windows position indexing and cancellation
-        run: cargo test --locked --release --manifest-path src-tauri/Cargo.toml db::search
+        run: cargo test --locked --release --target x86_64-pc-windows-msvc --manifest-path src-tauri/Cargo.toml db::search
+
+  updater:
+    needs: bootstrap
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: actions/download-artifact@v4
+        with:
+          name: Chessora-animation-edition-windows-x64
+          path: update-kit
       - name: Exercise the installed Tauri updater on Windows
         run: node scripts/test-updater-windows.mjs update-kit
-
 
   gigabase:
     if: github.ref == 'refs/heads/fix/build-mode-memory'

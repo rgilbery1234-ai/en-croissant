@@ -131,6 +131,8 @@ public sealed class ChessoraMemoryJob : IDisposable {
                 // The child exited between enumeration and sampling.
             } catch (InvalidOperationException) {
                 // The child exited during sampling.
+            } catch (Win32Exception) {
+                // The job still reports its aggregate commit if a child cannot be sampled.
             }
         }
         if (!QueryInformationJobObject(job, ExtendedLimits, buffer, 4096, out ignored))
