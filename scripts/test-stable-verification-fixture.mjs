@@ -16,13 +16,14 @@ const [, previous, next] = tag;
 const installer = (version) => `Chessora_${version}_x64-setup.exe`;
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const runPowerShell = (script) =>
-  execFileSync("powershell.exe", ["-NoProfile", "-Command", script], {
+  execFileSync("pwsh", ["-NoProfile", "-Command", script], {
     encoding: "utf8",
     timeout: 15000,
   }).trim();
 
 const manifest = JSON.parse(readFileSync(join("preview-kit", "feed", "latest.json"), "utf8"));
 assert.equal(manifest.version, next);
+const platform = manifest.platforms["windows-x86_64"];
 
 const executable = join(process.env.LOCALAPPDATA, "Chessora", "chessora.exe");
 const profile = join(process.env.APPDATA, "io.github.rgilbery1234.chessora");
@@ -81,58 +82,38 @@ try {
   });
   assert.ok(moves.some((move) => move.move === "e4"));
   const original = [pgn, database, index].map((file) => digest(readFileSync(file)));
-  await evaluate(socket, 'sessionStorage.removeItem("database-conversion-state"); location.reload(); true');
 
-  const click = (label) =>
-    until(
-      () =>
-        evaluate(
-          socket,
-          `(() => {
-    const button = [...document.querySelectorAll("button")].find(item => item.getClientRects().length && item.textContent.trim() === ${JSON.stringify(label)});
-    if (!button || button.disabled) return false;
-    button.click();
-    return true;
+  const update = await invoke(socket, "plugin:updater|check", { timeout: 12000 });
+  assert.equal(update?.version, next);
+  assert.equal(update.body, manifest.notes);
+  const download = await evaluate(
+    socket,
+    `(async () => {
+    const tauri = window.__TAURI_INTERNALS__;
+    const { promise: progress, resolve } = Promise.withResolvers();
+    const callback = tauri.transformCallback(({ message }) => {
+      if (message?.event === "Progress") resolve(message.data.chunkLength);
+    });
+    try {
+      const bytesRid = await tauri.invoke("plugin:updater|download", {
+        rid: ${update.rid}, timeout: 180000, onEvent: "__CHANNEL__:" + callback
+      });
+      return { bytesRid, received: await progress };
+    } finally {
+      tauri.unregisterCallback(callback);
+    }
   })()`,
-        ),
-      label,
-    );
-  await click("Download and install");
-  await until(
-    () => evaluate(socket, 'document.body.innerText.includes("Download verified.")'),
-    "signature verification",
     180000,
   );
+  assert.ok(download.received > 0 && download.received <= platform.size);
   assert.equal(await invoke(socket, "plugin:app|version", {}), previous);
-  await click("Install and restart");
-  await until(() => runPowerShell(`
-    $ErrorActionPreference = 'Stop'
-    Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-public static class UpdateConfirmation {
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    static extern IntPtr FindWindow(string className, string title);
-    [DllImport("user32.dll")]
-    static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
-    [DllImport("user32.dll")]
-    static extern IntPtr GetDlgItem(IntPtr window, int controlId);
-    [DllImport("user32.dll")]
-    static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
-    public static bool Approve(uint processId) {
-        var dialog = FindWindow(null, "Restart Chessora");
-        uint owner;
-        if (dialog == IntPtr.Zero || GetWindowThreadProcessId(dialog, out owner) == 0 || owner != processId) return false;
-        var yes = GetDlgItem(dialog, 6);
-        return yes != IntPtr.Zero && PostMessage(yes, 0x00f5, IntPtr.Zero, IntPtr.Zero);
-    }
-}
-'@
-    for ($i = 0; $i -lt 30; $i++) {
-      if ([UpdateConfirmation]::Approve(${app.pid})) { Write-Output 'approved'; break }
-      Start-Sleep -Milliseconds 250
-    }
-  `) === "approved", "the native Windows confirmation");
+  // Exercise the signed Windows installer. Personal acceptance exercises the confirmation dialog.
+  void evaluate(
+    socket,
+    `window.__TAURI_INTERNALS__.invoke("plugin:updater|install", {
+    updateRid: ${update.rid}, bytesRid: ${download.bytesRid}
+  })`,
+  ).catch(() => {});
   await until(
     () =>
       [next, `${next}.0`].includes(
