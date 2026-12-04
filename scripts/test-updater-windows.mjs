@@ -276,8 +276,9 @@ try {
 
   await serve("valid");
   const update = await check();
-  if (!update?.body?.includes("Isolated Chessora test update"))
-    throw new Error("Missing test release notes.");
+  const manifest = JSON.parse(readFileSync(join(kit, "feed", "latest.json"), "utf8"));
+  if (!manifest.notes || update?.body !== manifest.notes)
+    throw new Error("The installed app did not receive the expected release notes.");
   const bytesRid = await download(update.rid);
   socket.send(
     JSON.stringify({
