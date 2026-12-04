@@ -1,0 +1,329 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { once } from "node:events";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { Chess } from "chessops/chess";
+import { makeFen } from "chessops/fen";
+import { parseSan } from "chessops/san";
+import { connect, evaluate, invoke, until } from "./windows-webview.mjs";
+
+assert.equal(process.platform, "win32");
+assert.equal(process.env.GITHUB_ACTIONS, "true");
+const [baseline, candidate, stockfish, rawOutput = "navigation-results"] = process.argv.slice(2);
+const output = resolve(rawOutput);
+mkdirSync(output, { recursive: true });
+const source =
+  '[Event "Navigation benchmark"]\n[Result "*"]\n\n1. e4 e5 2. Nf3 Nc6 3. Bb5 (3. Bc4 Bc5) a6 4. Ba4 Nf6 5. O-O Be7 6. Re1 b5 7. Bb3 d6 8. c3 O-O *\n';
+const file = join(process.env.RUNNER_TEMP, "Navigation benchmark.pgn");
+writeFileSync(file, source);
+const results = {};
+const save = () => writeFileSync(join(output, "navigation.json"), JSON.stringify(results, null, 2));
+function boardPositions(moves) {
+  const board = Chess.default();
+  return ["", ...moves.split(" ")].map((san) => {
+    if (san) board.play(parseSan(board, san));
+    return makeFen(board.toSetup()).split(" ")[0];
+  });
+}
+const fens = boardPositions("e4 e5 Nf3 Nc6 Bb5 a6 Ba4 Nf6 O-O Be7 Re1 b5 Bb3 d6 c3 O-O");
+const italian = boardPositions("e4 e5 Nf3 Nc6 Bc4").at(-1);
+const helpers = `(() => {
+  const roles = {pawn:"p", knight:"n", bishop:"b", rook:"r", queen:"q", king:"k"};
+  function boardFen() {
+    const squares = new Map();
+    for (const piece of document.querySelectorAll("#left cg-board piece")) {
+      if (piece.cgFading || !piece.cgKey) continue;
+      const role = Object.keys(roles).find(key => piece.classList.contains(key));
+      if (!role || squares.has(piece.cgKey)) return "duplicate";
+      squares.set(piece.cgKey, piece.classList.contains("white") ? roles[role].toUpperCase() : roles[role]);
+    }
+    return Array.from({length:8}, (_,r) => Array.from("abcdefgh", f => squares.get(f + (8-r)) || "1").join("")
+      .replace(/1+/g, empty => empty.length)).join("/");
+  }
+  window.navTest = { boardFen, frames: [], samples: [], pending: null, running: false, expected: [] };
+  const nav = window.navTest;
+  const start = (fen) => {
+    if (nav.pending) nav.samples.push({superseded:true});
+    nav.pending = {fen, started:performance.now()};
+  };
+  document.addEventListener("keydown", event => {
+    if (nav.running && ["ArrowLeft", "ArrowRight"].includes(event.key) && nav.expected.length) start(nav.expected.shift());
+  }, true);
+  nav.mouse = (selector, label, fen) => {
+    const item = Array.from(document.querySelectorAll(selector)).find(el =>
+      el.getClientRects().length && (label === null || el.textContent.trim() === label));
+    if (!item) throw new Error("Missing navigation control " + label);
+    start(fen);
+    item.click();
+  };
+  function frame(now) {
+    if (nav.running) {
+      if (nav.previousFrame) nav.frames.push(now - nav.previousFrame);
+      nav.previousFrame = now;
+      if (nav.pending && boardFen() === nav.pending.fen) {
+        nav.samples.push({ms: performance.now() - nav.pending.started});
+        nav.pending = null;
+      }
+    }
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+  return true;
+})()`;
+
+let request = 20000;
+async function key(socket, name, type, repeat = false) {
+  const id = ++request;
+  const code = name === "ArrowRight" ? 39 : 37;
+  return new Promise((done, reject) => {
+    const timer = setTimeout(() => finish(new Error("WebView key event stalled")), 5000);
+    const listener = (event) => {
+      const result = JSON.parse(event.data);
+      if (result.id === id) finish(result.error);
+    };
+    function finish(error) {
+      clearTimeout(timer);
+      socket.removeEventListener("message", listener);
+      if (error) reject(error);
+      else done();
+    }
+    socket.addEventListener("message", listener);
+    socket.send(
+      JSON.stringify({
+        id,
+        method: "Input.dispatchKeyEvent",
+        params: {
+          type,
+          key: name,
+          code: name,
+          windowsVirtualKeyCode: code,
+          nativeVirtualKeyCode: code,
+          autoRepeat: repeat,
+        },
+      }),
+    );
+  });
+}
+
+async function keyboard(socket, names, expected, repeat) {
+  await evaluate(
+    socket,
+    `Object.assign(window.navTest,{expected:${JSON.stringify(expected)}}); true`,
+  );
+  for (const [i, name] of names.entries()) {
+    const repeating = repeat && i > 0 && names[i - 1] === name;
+    await key(socket, name, "rawKeyDown", repeating);
+    if (!repeat || names[i + 1] !== name) await key(socket, name, "keyUp");
+    await sleep(28);
+  }
+  const untouched = await evaluate(socket, "window.navTest.expected.length");
+  assert.equal(untouched, 0, "Every keyboard event should reach the WebView.");
+}
+
+async function benchmark(socket, stockfishPath, version) {
+  await until(
+    () =>
+      evaluate(
+        socket,
+        'document.querySelectorAll("#left cg-board piece").length >= 32 && [...document.querySelectorAll("#bottomRight button")].some(el => el.textContent.trim() === "e4")',
+      ),
+    "the complete board and repertoire",
+  );
+  await evaluate(socket, helpers);
+  const durations = version === "0.15.1" ? [null] : [50, 100, 150, 200, 350, 0];
+  const rows = [];
+  const right = "ArrowRight";
+  const left = "ArrowLeft";
+  const selector = (icon) => `#bottomRight button:has(.tabler-icon-${icon})`;
+  const mouse = (css, label, fen) =>
+    evaluate(
+      socket,
+      `window.navTest.mouse(${JSON.stringify(css)},${JSON.stringify(label)},${JSON.stringify(fen)}); true`,
+    );
+  const board = (fen) =>
+    until(
+      () => evaluate(socket, `window.navTest.boardFen() === ${JSON.stringify(fen)}`),
+      "the final board",
+      3500,
+    );
+
+  async function run(label, duration, actions, finalFen) {
+    await mouse(selector("chevrons-left"), null, fens[0]);
+    await board(fens[0]);
+    await sleep(375);
+    await evaluate(
+      socket,
+      "document.activeElement?.blur(); Object.assign(window.navTest, {frames:[], samples:[], pending:null, previousFrame:null, running:true}); true",
+    );
+    await actions();
+    await board(finalFen);
+    await sleep(100);
+    const result = await evaluate(
+      socket,
+      `(() => {
+      const nav = window.navTest;
+      nav.running = false;
+      return {frames:nav.frames, samples:nav.samples, final:nav.boardFen(), fades:document.querySelectorAll("#left cg-board piece.fading").length};
+    })()`,
+    );
+    assert.equal(result.final, finalFen);
+    rows.push({ label, duration, ...result });
+    results[version].rows = rows;
+    save();
+  }
+  for (const duration of durations) {
+    if (duration != null) {
+      await evaluate(
+        socket,
+        `(() => {
+        const value = JSON.stringify({enabled:${duration > 0},duration:${duration || 200}});
+        localStorage.setItem("piece-animation", value);
+        window.dispatchEvent(new StorageEvent("storage", {key:"piece-animation",newValue:value,storageArea:localStorage}));
+        return true;
+      })()`,
+      );
+    }
+    await run(
+      "held right and left",
+      duration,
+      async () => {
+        await keyboard(
+          socket,
+          Array(12).fill(right).concat(Array(8).fill(left)),
+          fens.slice(1, 13).concat(fens.slice(4, 12).reverse()),
+          true,
+        );
+      },
+      fens[4],
+    );
+    await run(
+      "alternating arrows",
+      duration,
+      () =>
+        keyboard(
+          socket,
+          [right, left, right, left, right, left, right, left],
+          [fens[1], fens[0], fens[1], fens[0], fens[1], fens[0], fens[1], fens[0]],
+          false,
+        ),
+      fens[0],
+    );
+    await run(
+      "controls and variation clicks",
+      duration,
+      async () => {
+        const moves = "#bottomRight button";
+        for (const [css, label, fen] of [
+          [selector("chevron-right"), null, fens[1]],
+          [selector("chevron-right"), null, fens[2]],
+          [selector("chevron-left"), null, fens[1]],
+          [moves, "Nf6", fens[8]],
+          [moves, "Bc4", italian],
+          [moves, "Bb5", fens[5]],
+        ]) {
+          await mouse(css, label, fen);
+          await sleep(26);
+        }
+      },
+      fens[5],
+    );
+  }
+  if (stockfishPath) {
+    const engine = "navigation-stockfish";
+    const tab = "navigation-benchmark";
+    const analysis = invoke(
+      socket,
+      "get_best_moves",
+      {
+        id: engine,
+        engine: resolve(stockfishPath),
+        tab,
+        goMode: { t: "Infinite" },
+        options: {
+          fen: fens[0] + " w KQkq - 0 1",
+          moves: [],
+          extraOptions: [
+            { name: "Threads", value: "1" },
+            { name: "Hash", value: "32" },
+          ],
+        },
+      },
+      120_000,
+    );
+    analysis.catch(() => {});
+    await until(
+      async () => (await invoke(socket, "get_engine_logs", { engine, tab })).length > 5,
+      "running Stockfish analysis",
+    );
+    try {
+      await run(
+        "while Stockfish runs",
+        200,
+        () => keyboard(socket, Array(12).fill(right), fens.slice(1, 13), true),
+        fens[12],
+      );
+    } finally {
+      await invoke(socket, "kill_engines", { tab });
+    }
+  }
+}
+
+for (const [installer, appName, version] of [
+  [baseline, "en-croissant", "0.15.1"],
+  [candidate, "Chessora", "0.15.9"],
+]) {
+  execFileSync(resolve(installer), ["/S"], { timeout: 120000 });
+  const executable = join(process.env.LOCALAPPDATA, appName, appName.toLowerCase() + ".exe");
+  const port = appName === "Chessora" ? 41785 : 41784;
+  const ready = join(output, version + "-ready.json");
+  const stop = join(output, version + "-stop");
+  const wrapper = spawn(
+    "pwsh",
+    [
+      "-NoProfile",
+      "-File",
+      fileURLToPath(new URL("./measure-windows-memory.ps1", import.meta.url)),
+      executable,
+      ready,
+      stop,
+      join(output, version + "-memory.csv"),
+      "-IncludeCpu",
+      "-InputPgn",
+      file,
+    ],
+    {
+      env: {
+        ...process.env,
+        WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port} --remote-debugging-address=127.0.0.1`,
+      },
+      stdio: "inherit",
+      windowsHide: true,
+    },
+  );
+  const exited = once(wrapper, "exit");
+  let socket;
+  try {
+    const hardware = await until(
+      () => JSON.parse(readFileSync(ready, "utf8")),
+      "the 8 GiB Windows job",
+    );
+    assert.equal(hardware.cap, 8 * 1024 ** 3);
+    results[version] = { hardware };
+    save();
+    const target = await until(async () => {
+      const tabs = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+      return tabs.find((tab) => tab.type === "page" && tab.webSocketDebuggerUrl);
+    }, "native WebView");
+    socket = await connect(target.webSocketDebuggerUrl);
+    await until(() => evaluate(socket, "Boolean(window.__TAURI_INTERNALS__?.invoke)"), "Tauri IPC");
+    assert.equal(await invoke(socket, "plugin:app|version", {}), version);
+    await benchmark(socket, version === "0.15.9" ? stockfish : null, version);
+  } finally {
+    socket?.close();
+    writeFileSync(stop, "");
+    assert.equal((await exited)[0], 0);
+  }
+}

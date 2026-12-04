@@ -1,0 +1,44 @@
+name: Windows move navigation comparison
+on:
+  push:
+    branches: [test/build-navigation-native]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: '10.32.1'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@v4
+        with:
+          name: Chessora-0.15.9-Windows-x64-preview
+          run-id: 47396703741
+          github-token: ${{ github.token }}
+          path: preview
+      - name: Exercise Windows navigation with upstream and Chessora installers
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          curl.exe -fsSL --retry 3 -o upstream.exe https://github.com/franciscoBSalgueiro/en-croissant/releases/download/v0.15.1/en-croissant_0.15.1_x64-setup.exe
+          curl.exe -fsSL --retry 3 -o stockfish.zip https://github.com/official-stockfish/Stockfish/releases/download/sf_17.1/stockfish-windows-x86-64-sse41-popcnt.zip
+          Expand-Archive stockfish.zip
+          $stockfish = Get-ChildItem stockfish -Recurse -File -Filter '*.exe' | Select-Object -First 1
+          if (-not $stockfish) { throw 'The Stockfish executable is missing.' }
+          node scripts/test-move-navigation-windows.mjs upstream.exe preview/Chessora_0.15.9_x64-setup.exe $stockfish.FullName navigation-results
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: chessora-navigation-comparison
+          path: navigation-results/
