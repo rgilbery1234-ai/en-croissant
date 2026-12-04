@@ -152,6 +152,39 @@ async function benchmark(socket, stockfishPath, version) {
       3500,
     );
 
+  if (version === "0.15.9") {
+    await board(fens[0]);
+    const arrowCount = () =>
+      evaluate(socket, 'document.querySelectorAll("#left svg.cg-shapes > g > g").length');
+    const drawArrow = () =>
+      evaluate(
+        socket,
+        `(async () => {
+      const board = document.querySelector("#left cg-board");
+      const rect = board.getBoundingClientRect();
+      const event = (type, rank, target) => target.dispatchEvent(new MouseEvent(type, {
+        button: 2, buttons: type === "mouseup" ? 0 : 2, bubbles: true,
+        clientX: rect.left + rect.width * 4.5 / 8,
+        clientY: rect.top + rect.height * (8.5 - rank) / 8,
+      }));
+      const settle = () => new Promise(done => setTimeout(done, 80));
+      event("mousedown", 2, board);
+      event("mousemove", 4, document);
+      await settle();
+      event("mouseup", 4, document);
+      await settle();
+      return true;
+    })()`,
+      );
+    const before = await arrowCount();
+    await drawArrow();
+    assert.equal(await arrowCount(), before + 1, "A saved arrow should appear only once.");
+    await drawArrow();
+    assert.equal(await arrowCount(), before, "Drawing the same arrow again should remove it.");
+    results[version].annotations = "draw and toggle passed";
+    save();
+  }
+
   async function run(label, duration, actions, finalFen) {
     await mouse(selector("chevrons-left"), null, fens[0]);
     await board(fens[0]);
