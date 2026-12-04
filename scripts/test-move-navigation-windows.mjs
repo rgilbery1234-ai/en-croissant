@@ -219,7 +219,11 @@ async function benchmark(socket, stockfishPath, version) {
     assert.equal(result.final, finalFen);
     assert.ok(Number.isFinite(result.settledMs), "The renderer must finish the final animation.");
     if (label === "held right and left" && duration !== null) {
-      assert.equal(result.maxAnimating > 0, duration > 0, "The animation setting must take effect.");
+      assert.equal(
+        result.maxAnimating > 0,
+        duration > 0,
+        "The animation setting must take effect.",
+      );
     }
     if (label === "while Stockfish runs") assert.ok(result.maxAnimating > 0);
     rows.push({ label, duration, ...result });
