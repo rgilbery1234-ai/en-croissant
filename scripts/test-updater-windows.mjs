@@ -2,83 +2,13 @@ import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { connect, evaluate, invoke, until } from "./windows-webview.mjs";
 
 const kit = resolve(process.argv[2] ?? "update-kit");
 const app = join(process.env.LOCALAPPDATA, "Chessora", "chessora.exe");
 const identity = "io.github.rgilbery1234.chessora";
 const sentinel = join(process.env.APPDATA, identity, "updater-test-sentinel.txt");
 const debugUrl = "http://127.0.0.1:41778/json/list";
-
-async function until(callback, description) {
-  for (let attempt = 0; attempt < 120; attempt++) {
-    try {
-      const result = await callback();
-      if (result) return result;
-    } catch {
-      // Windows may still be setting up a subprocess or releasing a file handle.
-    }
-    await sleep(500);
-  }
-  throw new Error(`Timed out waiting for ${description}`);
-}
-
-function connect(url) {
-  return new Promise((resolve, reject) => {
-    const socket = new WebSocket(url);
-    socket.addEventListener("open", () => resolve(socket), { once: true });
-    socket.addEventListener(
-      "error",
-      () => reject(new Error("WebView DevTools connection failed.")),
-      { once: true },
-    );
-  });
-}
-
-let nextId = 0;
-function evaluate(socket, expression, timeout = 15000) {
-  return new Promise((resolve, reject) => {
-    const id = ++nextId;
-    const timer = setTimeout(() => {
-      socket.removeEventListener("message", listener);
-      reject(new Error("WebView command did not finish."));
-    }, timeout);
-    function listener(event) {
-      const data = JSON.parse(event.data);
-      if (data.id !== id) return;
-      clearTimeout(timer);
-      socket.removeEventListener("message", listener);
-      if (data.error || data.result?.exceptionDetails) {
-        reject(new Error(data.result?.result?.description ?? data.error?.message));
-      } else {
-        resolve(data.result.result.value);
-      }
-    }
-    socket.addEventListener("message", listener);
-    socket.send(
-      JSON.stringify({
-        id,
-        method: "Runtime.evaluate",
-        params: { expression, returnByValue: true, awaitPromise: true },
-      }),
-    );
-  });
-}
-
-async function invoke(socket, command, args, timeout) {
-  const result = await evaluate(
-    socket,
-    `(async () => {
-    try {
-      return { ok: true, value: await window.__TAURI_INTERNALS__.invoke(${JSON.stringify(command)}, ${JSON.stringify(args)}) };
-    } catch (error) {
-      return { ok: false, error: String(error) };
-    }
-  })()`,
-    timeout,
-  );
-  if (!result.ok) throw new Error(result.error);
-  return result.value;
-}
 
 let feed;
 let socket;
@@ -280,15 +210,11 @@ try {
   if (!manifest.notes || update?.body !== manifest.notes)
     throw new Error("The installed app did not receive the expected release notes.");
   const bytesRid = await download(update.rid);
-  socket.send(
-    JSON.stringify({
-      id: ++nextId,
-      method: "Runtime.evaluate",
-      params: {
-        expression: `window.__TAURI_INTERNALS__.invoke("plugin:updater|install", { updateRid: ${update.rid}, bytesRid: ${bytesRid} })`,
-      },
-    }),
-  );
+  // Installation closes the WebView, so the executable and restart checks confirm completion.
+  void evaluate(
+    socket,
+    `window.__TAURI_INTERNALS__.invoke("plugin:updater|install", { updateRid: ${update.rid}, bytesRid: ${bytesRid} })`,
+  ).catch(() => {});
   await until(() => {
     const data = execFileSync(
       "pwsh",
