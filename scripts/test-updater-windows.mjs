@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -35,13 +35,13 @@ function connect(url) {
 }
 
 let nextId = 0;
-function evaluate(socket, expression) {
+function evaluate(socket, expression, timeout = 15000) {
   return new Promise((resolve, reject) => {
     const id = ++nextId;
     const timer = setTimeout(() => {
       socket.removeEventListener("message", listener);
       reject(new Error("WebView command did not finish."));
-    }, 15000);
+    }, timeout);
     function listener(event) {
       const data = JSON.parse(event.data);
       if (data.id !== id) return;
@@ -89,7 +89,10 @@ try {
   });
   mkdirSync(join(process.env.APPDATA, identity), { recursive: true });
   writeFileSync(sentinel, "preserve Chessora data");
-  child = spawn(app, [], {
+  const boardPgn = join(process.env.RUNNER_TEMP, "animation-test.pgn");
+  const boardSource = '[Event "Animation test"]\n[Result "*"]\n\n1. e4 a6 2. e5 d5 3. exd6 *\n';
+  writeFileSync(boardPgn, boardSource);
+  child = spawn(app, [boardPgn], {
     env: {
       ...process.env,
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:
@@ -113,6 +116,50 @@ try {
   );
   if (!offline) throw new Error("Expected the offline endpoint check to fail.");
   console.log("Bootstrap launches with the feed offline.");
+
+  const chooseMove = (move) =>
+    evaluate(
+      socket,
+      `(() => {
+      const button = [...document.querySelectorAll("button")].find(
+        (item) => item.textContent.trim() === ${JSON.stringify(move)} && item.getClientRects().length,
+      );
+      if (!button) return false;
+      button.click();
+      return true;
+    })()`,
+    );
+  const pawnOn = (square) =>
+    evaluate(
+      socket,
+      `[...document.querySelectorAll("#left cg-board piece.white.pawn")]
+      .some((piece) => piece.cgKey === ${JSON.stringify(square)} && !piece.cgFading)`,
+    );
+  await until(() => chooseMove("e4"), "opening the animation PGN and navigating to e4");
+  await until(() => pawnOn("e4"), "e4 rendered on the native board");
+  await until(() => chooseMove("exd6"), "navigating to the en passant capture");
+  await until(() => pawnOn("d6"), "en passant rendered on the native board");
+  for (const move of ["e4", "e5", "exd6", "e4"]) {
+    if (!(await chooseMove(move))) throw new Error("Rapid navigation could not select " + move);
+  }
+  await until(() => pawnOn("e4"), "rapid navigation returns to e4");
+  const finalBoard = await evaluate(
+    socket,
+    `(() => {
+    const pieces = [...document.querySelectorAll("#left cg-board piece")].filter((piece) => !piece.cgFading);
+    return { pieces: pieces.length, occupied: new Set(pieces.map((piece) => piece.cgKey)).size };
+  })()`,
+  );
+  if (
+    finalBoard.pieces !== 32 ||
+    finalBoard.occupied !== 32 ||
+    readFileSync(boardPgn, "utf8") !== boardSource
+  ) {
+    throw new Error("Rapid navigation produced the wrong board or modified its PGN.");
+  }
+  console.log(
+    "Native board verified ordinary moves, en passant, rapid PGN navigation and source preservation.",
+  );
 
   const work = join(process.env.APPDATA, identity, "database-acceptance");
   mkdirSync(work, { recursive: true });
