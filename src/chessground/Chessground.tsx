@@ -112,6 +112,11 @@ export function Chessground({ ref, ...props }: ChessgroundProps) {
       const sameBoard =
         fen === lastFen.current && (fen == null || api.current.getFen() === fen.split(" ", 1)[0]);
       api.current.set(sameBoard ? config : { ...config, fen });
+      // Setting a FEN also clears transient drawings. Keep that behavior when
+      // the position already matches and the saved drawings are in autoShapes.
+      if (sameBoard && fen && api.current.state.drawable.shapes.length) {
+        api.current.setShapes(props.drawable?.shapes ?? []);
+      }
     }
     lastFen.current = fen;
   }, [props, moveMethod, animation]);
