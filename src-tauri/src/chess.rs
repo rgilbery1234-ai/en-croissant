@@ -710,7 +710,7 @@ fn naive_eval(pos: &Chess) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use shakmaty::FromSetup;
+    use shakmaty::{san::San, FromSetup};
 
     use super::*;
 
