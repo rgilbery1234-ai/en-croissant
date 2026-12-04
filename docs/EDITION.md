@@ -1,6 +1,6 @@
 # Chessora Animation Edition
 
-This branch was created at the verified upstream v0.15.1 release. It reapplies Chessora identity and the independent signed updater, with configurable Chessground animations and modern catalogue import. The original board layout, Practice, Build, and SQLite query code are used. Existing application data is kept, including any historical metadata unused by this branch.
+This branch was created at the verified upstream v0.15.1 release. It reapplies Chessora identity and the independent signed updater, with configurable Chessground animations and modern catalogue import. The edition uses the original board layout, Practice, Build, and SQLite query code. Existing application data is kept, including any historical metadata unused by this branch.
 
 ## Database compatibility
 
@@ -10,5 +10,5 @@ Choose **Databases → Add** to install MillionBase or Lumbra's Gigabase from th
 
 1. In a disposable Windows profile, test clicks, dragging, captures, castling, promotion, en passant, rapid PGN navigation and original Practice at 1920 × 1080, 960 × 1080 and 760 × 800. Test off, 50 ms, 350 ms, reset and persistence under **Settings → Board**.
 2. Install MillionBase and, where disk space permits, Lumbra's Gigabase. Check the game count, filtering, position and player searches, opening statistics and coverage in original Build. Test local DuckDB, SQLite, PGN and corrupt inputs.
-3. Install the loopback test candidate through Chessora after saving open tabs. Check the retains of PGNs, databases, settings and engines. Test startup check, manual check, notes, download progress, confirmation and invalid signatures.
+3. Install the loopback test candidate through Chessora after saving open tabs. Check that Chessora retains PGNs, databases, settings and engines. Test startup check, manual check, notes, download progress, confirmation and invalid signatures.
 4. Approve the permanent production public key, gated environment and release separately. The first Stable bootstrap must exceed the test candidate version. [Release guide](RELEASING.md)
