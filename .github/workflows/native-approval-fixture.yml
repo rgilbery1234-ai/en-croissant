@@ -29,7 +29,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $server = Start-Process node -ArgumentList 'preview-kit/feed/serve-update-test.mjs' -PassThru
           try {
-            $env:GITHUB_REF_NAME = 'chessora-verify-v0.15.5-to-v0.15.6'
+            $env:GITHUB_REF_NAME = 'chessora-check-v0.15.5-to-v0.15.6'
             node scripts/test-stable-verification-fixture.mjs
           } finally {
             Stop-Process -Id $server.Id -ErrorAction SilentlyContinue

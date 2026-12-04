@@ -1,16 +1,16 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { connect, evaluate, invoke, until } from "./windows-webview.mjs";
 
 assert.equal(process.platform, "win32");
 assert.equal(process.env.GITHUB_ACTIONS, "true", "Use a disposable Windows runner.");
-const tag = /^chessora-verify-v(\d+\.\d+\.\d+)-to-v(\d+\.\d+\.\d+)$/.exec(
+const tag = /^chessora-check-v(\d+\.\d+\.\d+)-to-v(\d+\.\d+\.\d+)$/.exec(
   process.env.GITHUB_REF_NAME ?? "",
 );
-assert.ok(tag, "Use a verification tag such as chessora-verify-v0.15.7-to-v0.15.8.");
+assert.ok(tag, "Use a verification tag such as chessora-check-v0.15.7-to-v0.15.8.");
 const [, previous, next] = tag;
 
 const installer = (version) => `Chessora_${version}_x64-setup.exe`;
@@ -32,25 +32,94 @@ mkdirSync(work, { recursive: true });
 const bootstrap = join("preview-kit", "bootstrap", installer(previous));
 execFileSync(bootstrap, ["/S"], { timeout: 120000 });
 
-const app = spawn(executable, [], {
-  env: {
-    ...process.env,
-    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:
-      "--remote-debugging-port=41778 --remote-debugging-address=127.0.0.1",
-  },
-  stdio: "ignore",
-});
+const launch = () =>
+  spawn(executable, [], {
+    env: {
+      ...process.env,
+      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:
+        "--remote-debugging-port=41778 --remote-debugging-address=127.0.0.1",
+    },
+    stdio: "ignore",
+  });
 const pgn = join(work, "repertoire.pgn");
+const sidecar = join(work, "repertoire.info");
 const database = join(work, "reference.db3");
 const index = join(work, "reference.ecsi");
-let socket;
-try {
+const files = [pgn, sidecar, database, index];
+const fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+const previousReview = "2025-01-01T00:00:00.000Z";
+const due = "2025-01-05T00:00:00.000Z";
+const stored = {
+  "piece-set": JSON.stringify("merida"),
+  "board-image": JSON.stringify("wood.jpg"),
+  "mantine-color-scheme": "dark",
+  "reference-database": JSON.stringify(database),
+  "chessora-update-preferences": JSON.stringify({
+    automatic: true,
+    notify: true,
+    download: false,
+    skipped: "",
+  }),
+  [`deck-${pgn}-0`]: JSON.stringify({
+    positions: [
+      {
+        fen,
+        answer: "e4",
+        card: {
+          due,
+          stability: 4,
+          difficulty: 5,
+          elapsed_days: 0,
+          scheduled_days: 4,
+          reps: 1,
+          lapses: 0,
+          state: 2,
+          last_review: previousReview,
+        },
+      },
+    ],
+    logs: [
+      {
+        fen,
+        rating: 3,
+        state: 0,
+        due: previousReview,
+        stability: 0,
+        difficulty: 0,
+        elapsed_days: 0,
+        last_elapsed_days: 0,
+        scheduled_days: 0,
+        review: previousReview,
+      },
+    ],
+  }),
+};
+const keys = Object.keys(stored);
+const readSettings = (webview) =>
+  evaluate(
+    webview,
+    `Object.fromEntries(${JSON.stringify(keys)}.map(key => [key, localStorage.getItem(key)]))`,
+  );
+const search = (webview) =>
+  invoke(webview, "search_position", {
+    file: database,
+    tabId: "stable-update-acceptance",
+    includeGames: false,
+    query: { position: { type_: "exact", fen } },
+  });
+async function openWebView() {
   const target = await until(async () => {
     const tabs = await (await fetch("http://127.0.0.1:41778/json/list")).json();
     return tabs.find((tab) => tab.type === "page" && tab.webSocketDebuggerUrl);
   }, "the installed Stable WebView");
-  socket = await connect(target.webSocketDebuggerUrl);
-  await until(() => evaluate(socket, "Boolean(window.__TAURI_INTERNALS__?.invoke)"), "Tauri IPC");
+  const webview = await connect(target.webSocketDebuggerUrl);
+  await until(() => evaluate(webview, "Boolean(window.__TAURI_INTERNALS__?.invoke)"), "Tauri IPC");
+  return webview;
+}
+let app = launch();
+let socket;
+try {
+  socket = await openWebView();
   assert.equal(await invoke(socket, "plugin:app|version", {}), previous);
   const firstNote = manifest.notes.trim().split(/\r?\n/)[0];
   await until(
@@ -63,6 +132,7 @@ try {
   );
 
   writeFileSync(pgn, '[Event "Stable update data check"]\n[Result "*"]\n\n1. e4 e5 *\n');
+  writeFileSync(sidecar, JSON.stringify({ type: "repertoire", tags: ["Stable acceptance"] }));
   await invoke(socket, "install_reference_database", {
     id: "stable-update-acceptance",
     source: pgn,
@@ -72,16 +142,18 @@ try {
     extraSources: null,
     remote: false,
   });
-  const [moves] = await invoke(socket, "search_position", {
-    file: database,
-    tabId: "stable-update-acceptance",
-    includeGames: false,
-    query: {
-      position: { type_: "exact", fen: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1" },
-    },
-  });
+  const [moves] = await search(socket);
   assert.ok(moves.some((move) => move.move === "e4"));
-  const original = [pgn, database, index].map((file) => digest(readFileSync(file)));
+  const original = files.map((file) => digest(readFileSync(file)));
+  const indexModified = statSync(index).mtimeMs;
+  await evaluate(
+    socket,
+    `
+    for (const [key, value] of ${JSON.stringify(Object.entries(stored))}) localStorage.setItem(key, value);
+    true
+  `,
+  );
+  assert.deepEqual(await readSettings(socket), stored);
 
   const update = await invoke(socket, "plugin:updater|check", { timeout: 12000 });
   assert.equal(update?.version, next);
@@ -130,12 +202,30 @@ try {
         .some((pid) => Number(pid) > 0 && Number(pid) !== app.pid),
     "Chessora to restart",
   );
+  socket.close();
+  // A fresh controlled launch checks the persisted WebView profile even if the updater
+  // relaunches the executable without the test runner's local DevTools environment.
+  runPowerShell("Get-Process chessora | ForEach-Object { [void]$_.CloseMainWindow() }");
+  await until(
+    () => !runPowerShell("(Get-Process chessora -ErrorAction SilentlyContinue).Id"),
+    "the updated app to close cleanly",
+  );
+  app = launch();
+  socket = await openWebView();
+  assert.equal(await invoke(socket, "plugin:app|version", {}), next);
+  assert.deepEqual(await readSettings(socket), stored);
+  assert.deepEqual(await search(socket), [moves, []]);
+  assert.equal(
+    statSync(index).mtimeMs,
+    indexModified,
+    "The compatible database index was rebuilt.",
+  );
   assert.deepEqual(
-    [pgn, database, index].map((file) => digest(readFileSync(file))),
+    files.map((file) => digest(readFileSync(file))),
     original,
   );
   console.log(
-    `Stable ${previous} verified and installed ${next} from the isolated loopback feed. The PGN, SQLite database, and index hashes still match.`,
+    `Stable ${previous} verified and installed ${next} from the isolated loopback feed. Repertoire, database, index, board settings and training progress survived. The existing index was reused.`,
   );
 } finally {
   socket?.close();
