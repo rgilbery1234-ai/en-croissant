@@ -1,0 +1,36 @@
+name: Validate the signed Chessora draft installer on Windows
+on:
+  push:
+    branches: [test/stable-draft-install]
+permissions:
+  contents: write
+jobs:
+  install:
+    if: github.repository == 'rgilbery1234-ai/en-croissant'
+    runs-on: windows-2022
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        version: ['0.15.7']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Download and verify the draft installer
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHESSORA_VERSION: ${{ matrix.version }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $installer = "Chessora_${env:CHESSORA_VERSION}_x64-setup.exe"
+          gh release download "chessora-v${env:CHESSORA_VERSION}" --pattern $installer --pattern SHA256SUMS.txt --dir draft-assets
+          $expected = (Get-Content draft-assets/SHA256SUMS.txt | Where-Object { $_.EndsWith("  $installer") }) -split '\s+', 2
+          if ((Get-FileHash "draft-assets/$installer" -Algorithm SHA256).Hash -ne $expected[0]) {
+            throw "Installer checksum does not match the draft release."
+          }
+      - name: Open and check the installed draft
+        run: node scripts/test-stable-draft-install.mjs ${{ matrix.version }}
