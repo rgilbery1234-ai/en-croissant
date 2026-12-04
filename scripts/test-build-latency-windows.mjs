@@ -356,6 +356,14 @@ try {
     "window.searchTrace.filter(row => row.event === 'search_profile')",
   );
   save();
+  const saved = new Map(results.passes.first.map(({ label, stats }) => [label, stats]));
+  for (const row of results.passes.repeated) assert.deepEqual(row.stats, saved.get(row.label));
+  assert.deepEqual(saved.get("Transposition 1"), saved.get("Transposition 2"));
+  assert.ok(
+    results.passes.repeated.every(({ id }) =>
+      results.profile.some((row) => row.id === id && row.source === "memory"),
+    ),
+  );
   results.ui = await checkBuildUi(app.socket);
   save();
 } finally {
@@ -369,6 +377,15 @@ try {
     reopened.socket,
     "window.searchTrace.filter(row => row.event === 'search_profile')",
   );
+  save();
+  for (const [index, row] of results.passes.restart.entries()) {
+    assert.deepEqual(row.stats, results.passes.first[index].stats);
+    assert.ok(
+      results.restartProfile.some(
+        (profile) => profile.id === row.id && ["disk", "memory"].includes(profile.source),
+      ),
+    );
+  }
   assert.equal(statSync(index).mtimeMs, indexStamp);
   assert.equal(await hashFile(database), originalHash);
   assert.equal(readFileSync(pgn, "utf8"), pgnSource);
