@@ -1,7 +1,7 @@
 name: Chessora signed Stable release draft
 on:
   push:
-    tags: ['chessora-v*', 'chessora-verify-v*']
+    tags: ['chessora-v*', 'chessora-check-v*']
 permissions:
   contents: read
 concurrency:
@@ -112,7 +112,7 @@ jobs:
   verify:
     if: >-
       github.repository == 'rgilbery1234-ai/en-croissant' &&
-      startsWith(github.ref, 'refs/tags/chessora-verify-v')
+      startsWith(github.ref, 'refs/tags/chessora-check-v')
     runs-on: windows-2022
     timeout-minutes: 20
     steps:
