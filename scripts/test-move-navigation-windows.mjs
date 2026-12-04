@@ -12,7 +12,8 @@ import { connect, evaluate, invoke, until } from "./windows-webview.mjs";
 
 assert.equal(process.platform, "win32");
 assert.equal(process.env.GITHUB_ACTIONS, "true");
-const [baseline, candidate, stockfish, rawOutput = "navigation-results"] = process.argv.slice(2);
+const [baseline, stable, candidate, stockfish, rawOutput = "navigation-results"] =
+  process.argv.slice(2);
 const output = resolve(rawOutput);
 mkdirSync(output, { recursive: true });
 const source =
@@ -133,7 +134,8 @@ async function benchmark(socket, stockfishPath, version) {
     "the complete board and repertoire",
   );
   await evaluate(socket, helpers);
-  const durations = version === "0.15.1" ? [null] : [50, 100, 150, 200, 350, 0];
+  const durations =
+    version === "0.15.1" ? [null] : version === "0.15.8" ? [200, 350] : [50, 100, 150, 200, 350, 0];
   const rows = [];
   const right = "ArrowRight";
   const left = "ArrowLeft";
@@ -273,11 +275,12 @@ async function benchmark(socket, stockfishPath, version) {
 
 for (const [installer, appName, version] of [
   [baseline, "en-croissant", "0.15.1"],
+  [stable, "Chessora", "0.15.8"],
   [candidate, "Chessora", "0.15.9"],
 ]) {
   execFileSync(resolve(installer), ["/S"], { timeout: 120000 });
   const executable = join(process.env.LOCALAPPDATA, appName, appName.toLowerCase() + ".exe");
-  const port = appName === "Chessora" ? 41785 : 41784;
+  const port = 41780 + Number(version.split(".").at(-1));
   const ready = join(output, version + "-ready.json");
   const stop = join(output, version + "-stop");
   const wrapper = spawn(
@@ -320,7 +323,7 @@ for (const [installer, appName, version] of [
     socket = await connect(target.webSocketDebuggerUrl);
     await until(() => evaluate(socket, "Boolean(window.__TAURI_INTERNALS__?.invoke)"), "Tauri IPC");
     assert.equal(await invoke(socket, "plugin:app|version", {}), version);
-    await benchmark(socket, version === "0.15.9" ? stockfish : null, version);
+    await benchmark(socket, stockfish, version);
   } finally {
     socket?.close();
     writeFileSync(stop, "");
