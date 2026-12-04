@@ -3,8 +3,8 @@ import type { Api } from "@lichess-org/chessground/api";
 import type { Config } from "@lichess-org/chessground/config";
 import { Box } from "@mantine/core";
 import { useAtomValue } from "jotai";
-import { type Ref, useImperativeHandle, useLayoutEffect, useRef } from "react";
-import { boardImageAtom, moveMethodAtom, pieceAnimationAtom } from "@/state/atoms";
+import { type Ref, useEffect, useImperativeHandle, useRef, useState } from "react";
+import { boardImageAtom, moveMethodAtom } from "@/state/atoms";
 
 const BOARD_COORDINATE_COLORS: Record<string, { white: string; black: string }> = {
   blue: { white: "#dee3e6", black: "#788a94" },
@@ -59,67 +59,81 @@ interface ChessgroundProps extends Config {
 }
 
 export function Chessground({ ref, ...props }: ChessgroundProps) {
-  const api = useRef<Api | null>(null);
-  const lastFen = useRef<string>(undefined);
+  const [api, setApi] = useState<Api | null>(null);
 
   const boardRef = useRef<HTMLDivElement>(null);
 
   const moveMethod = useAtomValue(moveMethodAtom);
-  const animation = useAtomValue(pieceAnimationAtom);
 
   useImperativeHandle(
     ref,
     () => ({
-      playPremove: () => api.current?.playPremove() ?? false,
-      cancelPremove: () => api.current?.cancelPremove(),
+      playPremove: () => api?.playPremove() ?? false,
+      cancelPremove: () => api?.cancelPremove(),
     }),
-    [],
+    [api],
   );
 
-  useLayoutEffect(
-    () => () => {
-      api.current?.destroy();
-      api.current = null;
-    },
-    [],
-  );
+  useEffect(() => {
+    if (boardRef?.current == null) return;
+    if (api) {
+      api.set({
+        ...props,
+        events: {
+          ...props.events,
+          change: () => {
+            if (props.setBoardFen && api) {
+              props.setBoardFen(api.getFen());
+            }
+          },
+        },
+      });
+    } else {
+      const chessgroundApi = NativeChessground(boardRef.current, {
+        ...props,
+        addDimensionsCssVarsTo: boardRef.current,
+        events: {
+          ...props.events,
+          change: () => {
+            if (props.setBoardFen && chessgroundApi) {
+              props.setBoardFen(chessgroundApi.getFen());
+            }
+          },
+        },
+        draggable: {
+          ...props.draggable,
+          enabled: moveMethod !== "select",
+        },
+        selectable: {
+          ...props.selectable,
+          enabled: moveMethod !== "drag",
+        },
+      });
+      setApi(chessgroundApi);
+    }
+  }, [api, props, boardRef]);
 
-  useLayoutEffect(() => {
-    const element = boardRef.current;
-    if (!element) return;
-
-    const { fen, ...options } = props;
-    const config: Config = {
-      ...options,
-      animation: {
-        enabled: animation.enabled && props.animation?.enabled !== false,
-        duration: Math.min(350, Math.max(50, animation.duration || 200)),
-      },
+  useEffect(() => {
+    api?.set({
+      ...props,
       events: {
         ...props.events,
         change: () => {
-          if (api.current) props.setBoardFen?.(api.current.getFen());
+          if (props.setBoardFen && api) {
+            props.setBoardFen(api.getFen());
+          }
         },
       },
-      draggable: { ...props.draggable, enabled: moveMethod !== "select" },
-      selectable: { ...props.selectable, enabled: moveMethod !== "drag" },
-    };
-    if (!api.current) {
-      api.current = NativeChessground(element, { ...config, fen, addDimensionsCssVarsTo: element });
-    } else {
-      // Engine or sidebar renders can update settings without resetting the pieces
-      // and animation. A local drag that changed the pieces still needs reconciliation.
-      const sameBoard =
-        fen === lastFen.current && (fen == null || api.current.getFen() === fen.split(" ", 1)[0]);
-      api.current.set(sameBoard ? config : { ...config, fen });
-      // Setting a FEN also clears transient drawings. Keep that behavior when
-      // the position already matches and the saved drawings are in autoShapes.
-      if (sameBoard && fen && api.current.state.drawable.shapes.length) {
-        api.current.setShapes(props.drawable?.shapes ?? []);
-      }
-    }
-    lastFen.current = fen;
-  }, [props, moveMethod, animation]);
+      draggable: {
+        ...props.draggable,
+        enabled: moveMethod !== "select",
+      },
+      selectable: {
+        ...props.selectable,
+        enabled: moveMethod !== "drag",
+      },
+    });
+  }, [api, props, moveMethod]);
 
   const boardImage = useAtomValue(boardImageAtom);
   const boardCoordColors = getBoardCoordinateColors(boardImage);

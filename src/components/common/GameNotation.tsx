@@ -48,12 +48,31 @@ import OpeningName from "./OpeningName";
 
 function GameNotation({ topBar, controls }: { topBar?: boolean; controls?: React.ReactNode }) {
   const store = useContext(TreeStateContext)!;
+  const currentFen = useStore(store, (s) => s.currentNode().fen);
   const copyPgn = useStore(store, (s) => s.copyPgn);
   const headers = useStore(store, (s) => s.headers);
   const rootComment = useStore(store, (s) => s.root.comment);
 
   const viewport = useRef<HTMLDivElement>(null);
   const targetRef = useRef<HTMLSpanElement>(null);
+
+  useEffect(() => {
+    if (viewport.current) {
+      if (currentFen === INITIAL_FEN) {
+        viewport.current.scrollTo({ top: 0, behavior: "auto" });
+      } else if (targetRef.current) {
+        const viewportEl = viewport.current;
+        const targetEl = targetRef.current;
+        const viewportRect = viewportEl.getBoundingClientRect();
+        const targetRect = targetEl.getBoundingClientRect();
+        const offsetInViewport = targetRect.top - viewportRect.top + viewportEl.scrollTop;
+        viewportEl.scrollTo({
+          top: offsetInViewport - 65,
+          behavior: "auto",
+        });
+      }
+    }
+  }, [currentFen]);
 
   const [invisibleValue, setInvisible] = useAtom(currentInvisibleAtom);
   const invisible = topBar && invisibleValue;
@@ -78,7 +97,6 @@ function GameNotation({ topBar, controls }: { topBar?: boolean; controls?: React
           </>
         )}
         <Stack h="100%" gap={0} style={{ flex: 1, minWidth: 0 }}>
-          <NotationScroll viewport={viewport} target={targetRef} />
           {topBar && <NotationHeader />}
           <ScrollArea flex={1} offsetScrollbars scrollbars="y" viewportRef={viewport}>
             <Stack gap="xs">
@@ -125,32 +143,6 @@ function GameNotation({ topBar, controls }: { topBar?: boolean; controls?: React
       </Group>
     </Paper>
   );
-}
-
-function NotationScroll({
-  viewport,
-  target,
-}: {
-  viewport: React.RefObject<HTMLDivElement | null>;
-  target: React.RefObject<HTMLSpanElement | null>;
-}) {
-  const store = useContext(TreeStateContext)!;
-  const currentFen = useStore(store, (s) => s.currentNode().fen);
-  useEffect(() => {
-    const frame = requestAnimationFrame(() => {
-      const element = viewport.current;
-      if (!element) return;
-      if (currentFen === INITIAL_FEN) {
-        element.scrollTop = 0;
-      } else if (target.current) {
-        const relative =
-          target.current.getBoundingClientRect().top - element.getBoundingClientRect().top;
-        element.scrollTop += relative - 65;
-      }
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [currentFen, target, viewport]);
-  return null;
 }
 
 function NotationHeader() {

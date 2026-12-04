@@ -125,7 +125,7 @@ function Board({
   const setShapes = useStore(store, (s) => s.setShapes);
   const setFen = useStore(store, (s) => s.setFen);
 
-  const [pos, error] = useMemo(() => positionFromFen(currentNode.fen), [currentNode.fen]);
+  const [pos, error] = positionFromFen(currentNode.fen);
   const [whiteFideOpen, setWhiteFideOpen] = useState(false);
   const [blackFideOpen, setBlackFideOpen] = useState(false);
 
@@ -141,11 +141,10 @@ function Board({
   const showCoordinates = useAtomValue(showCoordinatesAtom);
   const materialDisplay = useAtomValue(materialDisplayAtom);
 
-  const dests = useMemo<Map<SquareName, SquareName[]>>(() => {
-    if (!pos) return new Map();
-    const legal = chessgroundDests(pos);
-    return forcedEP ? forceEnPassant(legal, pos) : legal;
-  }, [forcedEP, pos]);
+  let dests: Map<SquareName, SquareName[]> = pos ? chessgroundDests(pos) : new Map();
+  if (forcedEP && pos) {
+    dests = forceEnPassant(dests, pos);
+  }
 
   const [pendingMove, setPendingMove] = useState<NormalMove | null>(null);
 

@@ -1,6 +1,6 @@
-# Chessora Animation Edition
+# Chessora
 
-This branch was created at the verified upstream v0.15.1 release. It reapplies Chessora identity and the independent signed updater, with configurable Chessground animations and modern catalogue import. It keeps the original board layout, Practice and Build panels, and SQLite file format. Existing application data is kept, including any historical metadata unused by this branch.
+Chessora is based on the verified En Croissant v0.15.1 release. It keeps the original board layout, Chessground movement, Practice and Build panels, and SQLite file format. Chessora also provides modern catalogue import and its own signed updater. The old Chessora animation preference stays in the profile and is ignored by v0.15.10.
 
 ## Database compatibility
 
@@ -8,7 +8,7 @@ Choose **Databases → Add** to install MillionBase or Lumbra's Gigabase from th
 
 ## Acceptance before Stable
 
-1. In a disposable Windows profile, test clicks, dragging, captures, castling, promotion, en passant, rapid PGN navigation and original Practice at 1920 × 1080, 960 × 1080 and 760 × 800. Test off, 50 ms, 350 ms, reset and persistence under **Settings → Board**.
+1. In a disposable Windows profile, test clicks, dragging, captures, castling, promotion, en passant, rapid PGN navigation and original Practice at 1920 × 1080, 960 × 1080 and 760 × 800. Compare rapid navigation with En Croissant v0.15.1 using the stock 200 ms duration, with the reference database cleared and then with an active Gigabase search.
 2. Install MillionBase and, where disk space permits, Lumbra's Gigabase. Check the game count, filtering, position and player searches, opening statistics and coverage in original Build. Test local DuckDB, SQLite, PGN and corrupt inputs.
 3. Install the loopback test candidate through Chessora after saving open tabs. Check that Chessora retains PGNs, databases, settings and engines. Test startup check, manual check, notes, download progress, confirmation and invalid signatures.
 4. Approve the permanent production public key, gated environment and release separately. The first Stable bootstrap must exceed the test candidate version. [Release guide](RELEASING.md)

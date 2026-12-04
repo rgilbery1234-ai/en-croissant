@@ -1,7 +1,7 @@
 name: Chessora Build latency benchmark
 on:
   push:
-    branches: [feature/build-search-performance]
+    branches: [feature/build-search-performance, feature/original-movement]
   workflow_dispatch:
 permissions:
   contents: read
@@ -66,13 +66,16 @@ jobs:
       - run: pnpm test
       - run: ./scripts/prepare-database-tools.ps1
       - name: Build the unpublished Windows preview
+        id: bundle
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          if ((node scripts/updater-release.mjs version) -ne '0.15.9') { throw 'Unexpected preview version.' }
+          $version = node scripts/updater-release.mjs version
+          $installer = "Chessora_${version}_x64-setup.exe"
+          "version=$version" >> $env:GITHUB_OUTPUT
           pnpm tauri build --target x86_64-pc-windows-msvc --bundles nsis -- --locked
           New-Item -ItemType Directory preview
-          Copy-Item src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/Chessora_0.15.9_x64-setup.exe preview
+          Copy-Item "src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/$installer" preview
           Copy-Item LICENSE, docs/EDITION.md, docs/THIRD-PARTY.md preview
           git archive --format=zip --output=preview/Chessora-preview-source.zip HEAD
           git rev-parse HEAD | Set-Content preview/SOURCE-COMMIT.txt
@@ -81,12 +84,13 @@ jobs:
           } | Set-Content preview/SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: Chessora-0.15.9-Windows-x64-preview
+          name: Chessora-${{ steps.bundle.outputs.version }}-Windows-x64-preview
           path: preview/
           if-no-files-found: error
-      - run: cargo test --locked --release --target x86_64-pc-windows-msvc --manifest-path src-tauri/Cargo.toml db::search
+      - run: cargo test --locked --release --target x86_64-pc-windows-msvc --manifest-path src-tauri/Cargo.toml
 
   performance:
+    if: github.ref_name == 'feature/build-search-performance'
     needs: candidate
     runs-on: windows-2022
     timeout-minutes: 110
