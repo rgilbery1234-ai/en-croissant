@@ -16,7 +16,7 @@ const [, previous, next] = tag;
 const installer = (version) => `Chessora_${version}_x64-setup.exe`;
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const runPowerShell = (script) =>
-  execFileSync("pwsh", ["-NoProfile", "-Command", script], {
+  execFileSync("powershell.exe", ["-NoProfile", "-Command", script], {
     encoding: "utf8",
     timeout: 15000,
   }).trim();
@@ -104,6 +104,13 @@ try {
   );
   assert.equal(await invoke(socket, "plugin:app|version", {}), previous);
   await click("Install and restart");
+  await new Promise(resolve => setTimeout(resolve, 500));
+  console.log(await evaluate(socket, "document.body.innerText", 3000).catch((error) => error.message));
+  console.log(runPowerShell(`
+    $ErrorActionPreference = 'Stop'
+    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+    [System.Windows.Automation.AutomationElement]::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition) | ForEach-Object { "$($_.Current.Name) | $($_.Current.ProcessId)" }
+  `));
   await until(
     () =>
       runPowerShell(`
