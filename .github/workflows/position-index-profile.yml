@@ -1,0 +1,52 @@
+name: Preserve the existing Chessora profile with the opening index candidate
+on:
+  push:
+    branches: [test/local-position-index-profile]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    if: github.repository == 'rgilbery1234-ai/en-croissant'
+    runs-on: windows-2022
+    timeout-minutes: 12
+    env:
+      CHESSORA_PRESERVE_FROM: '0.15.11'
+      CHESSORA_PRESERVE_TO: '0.15.11'
+      CHESSORA_VERIFY_STABLE_SEARCH: 'true'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          name: opening-index-native-build
+          run-id: '47565606654'
+          github-token: ${{ github.token }}
+          path: candidate
+      - name: Verify the released application and candidate provenance
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          curl.exe -fsSL --retry 3 -o stable.exe https://github.com/rgilbery1234-ai/en-croissant/releases/download/chessora-v0.15.11/Chessora_0.15.11_x64-setup.exe
+          if ((Get-FileHash stable.exe -Algorithm SHA256).Hash -ne '24c433ae4e417ad3eb98dec3ad2a837d93b8c9ff0bba60d9da61a7b3d4791119') {
+            throw 'Stable installer checksum mismatch.'
+          }
+          if ((Get-Content candidate/SOURCE-COMMIT.txt -Raw).Trim() -ne '795f6310a8c709c1c9e0bc63013054c739ed0b5d') {
+            throw 'Candidate provenance mismatch.'
+          }
+          $asset = 'Chessora_0.15.11_x64-setup.exe'
+          $digest = (Get-Content candidate/SHA256SUMS.txt | Where-Object { $_.EndsWith("  $asset") }) -split '\s+', 2
+          if ((Get-FileHash "candidate/$asset" -Algorithm SHA256).Hash -ne $digest[0]) {
+            throw 'Candidate installer checksum mismatch.'
+          }
+      - name: Verify the profile, persistent search cache, coverage and recovery
+        run: node scripts/test-preserve-stable-profile-windows.mjs stable.exe candidate/Chessora_0.15.11_x64-setup.exe verification --recovery
+      - uses: actions/upload-artifact@v4
+        with:
+          name: position-index-existing-profile
+          path: verification/
+          if-no-files-found: error
