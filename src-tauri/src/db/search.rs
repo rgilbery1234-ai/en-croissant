@@ -3,7 +3,7 @@ use log::info;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use shakmaty::{
-    fen::Fen, san::SanPlus, Bitboard, ByColor, CastlingMode, Chess, EnPassantMode, FromSetup, Move,
+    fen::Fen, san::SanPlus, Bitboard, ByColor, CastlingMode, Chess, EnPassantMode, FromSetup,
     Position, Setup,
 };
 use specta::Type;
@@ -237,7 +237,7 @@ struct OpeningPrefix {
     position: Chess,
     pawn_home: u16,
     material: MaterialCount,
-    children: Vec<(Move, OpeningPrefix)>,
+    children: Vec<(SanPlus, OpeningPrefix)>,
 }
 
 impl OpeningPrefix {
@@ -251,7 +251,8 @@ impl OpeningPrefix {
                 .map(|next| {
                     let mut child = position.clone();
                     child.play_unchecked(&next);
-                    (next, Self::new(child, depth - 1))
+                    let san = SanPlus::from_move(position.clone(), &next);
+                    (san, Self::new(child, depth - 1))
                 })
                 .collect()
         };
@@ -272,9 +273,10 @@ impl OpeningPrefix {
         while !node.children.is_empty() {
             if query.matches(&node.position) {
                 return match moves.next() {
-                    Some(byte) => node.children.get(usize::from(byte)).map(|(next, _)| {
-                        Continuation::Move(SanPlus::from_move(node.position.clone(), next))
-                    }),
+                    Some(byte) => node
+                        .children
+                        .get(usize::from(byte))
+                        .map(|(san, _)| Continuation::Move(san.clone())),
                     None => Some(Continuation::End),
                 };
             }
@@ -577,11 +579,19 @@ fn open_index(
     Ok(IndexReader::open(file, stamp)?)
 }
 
-fn query_pool() -> Result<&'static rayon::ThreadPool, Error> {
-    static POOL: OnceLock<Result<rayon::ThreadPool, rayon::ThreadPoolBuildError>> = OnceLock::new();
-    POOL.get_or_init(|| {
-        let threads =
-            std::thread::available_parallelism().map_or(1, |cores| (cores.get() - 1).clamp(1, 2));
+fn query_pool(background: bool) -> Result<&'static rayon::ThreadPool, Error> {
+    static FOREGROUND: OnceLock<Result<rayon::ThreadPool, rayon::ThreadPoolBuildError>> =
+        OnceLock::new();
+    static BACKGROUND: OnceLock<Result<rayon::ThreadPool, rayon::ThreadPoolBuildError>> =
+        OnceLock::new();
+    let (pool, limit) = if background {
+        (&BACKGROUND, 2)
+    } else {
+        (&FOREGROUND, 4)
+    };
+    pool.get_or_init(|| {
+        let threads = std::thread::available_parallelism()
+            .map_or(1, |cores| (cores.get() - 1).clamp(1, limit));
         rayon::ThreadPoolBuilder::new().num_threads(threads).build()
     })
     .as_ref()
@@ -679,6 +689,7 @@ fn elapsed_ms(start: Instant) -> f64 {
 
 fn scan_index(
     index: &mut IndexReader,
+    pool: &rayon::ThreadPool,
     filter: &PositionFilter,
     query: &GameQuery,
     cancellation: &SearchCancellation,
@@ -696,7 +707,6 @@ fn scan_index(
             "draw" => Some(GameResult::Draw),
             _ => None,
         });
-    let pool = query_pool()?;
     let mut matches = Matches::default();
     let mut processed = 0;
     let total = index.total;
@@ -870,6 +880,7 @@ pub async fn search_position(
                     profile.index_ms += elapsed_ms(opened);
                     scan_index(
                         &mut index,
+                        query_pool(background)?,
                         &filter,
                         &query,
                         cancellation,
@@ -1000,7 +1011,7 @@ pub async fn is_position_in_db(
             return Ok(!cached.openings.is_empty());
         }
         let mut index = open_index(&file, stamp, &app, "analysis-novelty", false)?;
-        let pool = query_pool()?;
+        let pool = query_pool(true)?;
         while !cancelled.load(Ordering::Relaxed) {
             let Some(batch) = index.next_batch()? else {
                 return Ok(false);
@@ -1024,6 +1035,36 @@ pub async fn is_position_in_db(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opening_prefix_reuses_the_same_san_as_replaying_moves() {
+        let first = Chess::default();
+        let prefix = OpeningPrefix::new(first.clone(), 2);
+        let exact = |position: &Chess| {
+            PositionQuery::exact_from_fen(
+                &Fen::from_position(position.clone(), EnPassantMode::Legal).to_string(),
+            )
+            .unwrap()
+        };
+        let initial_query = exact(&first);
+        for (first_byte, first_move) in first.legal_moves().into_iter().enumerate() {
+            let first_byte = first_byte as u8;
+            let mut second = first.clone();
+            second.play_unchecked(&first_move);
+            let second_query = exact(&second);
+            assert_eq!(
+                prefix.continuation([first_byte].into_iter(), &initial_query),
+                replay_position(first.clone(), [first_byte].into_iter(), &initial_query),
+            );
+            for second_byte in 0..second.legal_moves().len() as u8 {
+                let moves = [first_byte, second_byte];
+                assert_eq!(
+                    prefix.continuation(moves.into_iter(), &second_query),
+                    replay_position(first.clone(), moves.into_iter(), &second_query),
+                );
+            }
+        }
+    }
 
     #[test]
     fn exact_identity_preserves_rights_and_ignores_clock_counters() {
