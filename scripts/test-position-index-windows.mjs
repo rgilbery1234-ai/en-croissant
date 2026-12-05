@@ -26,6 +26,7 @@ assert.equal(process.platform, "win32");
 assert.equal(process.env.GITHUB_ACTIONS, "true", "Use a disposable Windows runner.");
 const [upstreamInstaller, stableInstaller, candidateCommit, directory, mode, stockfish] = process.argv.slice(2);
 assert.ok(["fixture", "gigabase"].includes(mode));
+const stockOnly = process.env.CHESSORA_UPSTREAM_WORKSPACE_ONLY === "true";
 const output = resolve(directory);
 const work = join(process.env.RUNNER_TEMP, "Position index benchmark");
 const nativeFile = join(work, "Gigabase.duckdb");
@@ -262,49 +263,52 @@ await withApp(upstream, "legacy-index", async (socket, samples, hardware) => {
   report.preparations.legacy = { hardware, ms: done - started, resources: resourceUsage(samples, started, done) };
   save();
 }, 12);
-const artifact = "opening-index-native-build";
-const artifactRun = process.env.CANDIDATE_ARTIFACT_RUN || process.env.GITHUB_RUN_ID;
-await until(() => {
-  const records = JSON.parse(execFileSync("gh", [
-    "api", "repos/rgilbery1234-ai/en-croissant/actions/runs/" + artifactRun + "/artifacts",
-  ], { encoding: "utf8" }));
-  return records.artifacts.some((item) => item.name === artifact && !item.expired);
-}, "the exact-commit Windows benchmark executable", 20 * 60_000);
-await until(() => {
-  execFileSync("gh", [
-    "run", "download", artifactRun, "--repo", "rgilbery1234-ai/en-croissant",
-    "--name", artifact, "--dir", "candidate",
-  ], { timeout: 60_000, stdio: "inherit" });
-  return true;
-}, "the downloadable candidate package", 180_000);
-assert.equal(readFileSync("candidate/SOURCE-COMMIT.txt", "utf8").trim(), candidateCommit);
-const candidateHash = await digest(candidate.installer);
-assert.ok(readFileSync("candidate/SHA256SUMS.txt", "utf8").toLowerCase().includes(candidateHash));
-install(stable);
-await withApp(stable, "index-v5", async (socket, samples, hardware) => {
-  const started = Date.now();
-  await search(socket, stable, candidateFile, withoutGames, "make-v5-index");
-  const done = Date.now();
-  await sleep(280);
-  report.preparations.v5 = { hardware, ms: done - started, resources: resourceUsage(samples, started, done) };
-  save();
-});
-linkSync(indexPath(candidateFile), indexPath(stableFile));
-const v5Stamp = statSync(indexPath(candidateFile)).mtimeMs;
+async function prepareCandidate() {
+  const artifact = "opening-index-native-build";
+  const artifactRun = process.env.CANDIDATE_ARTIFACT_RUN || process.env.GITHUB_RUN_ID;
+  await until(() => {
+    const records = JSON.parse(execFileSync("gh", [
+      "api", "repos/rgilbery1234-ai/en-croissant/actions/runs/" + artifactRun + "/artifacts",
+    ], { encoding: "utf8" }));
+    return records.artifacts.some((item) => item.name === artifact && !item.expired);
+  }, "the exact-commit Windows benchmark executable", 20 * 60_000);
+  await until(() => {
+    execFileSync("gh", [
+      "run", "download", artifactRun, "--repo", "rgilbery1234-ai/en-croissant",
+      "--name", artifact, "--dir", "candidate",
+    ], { timeout: 60_000, stdio: "inherit" });
+    return true;
+  }, "the downloadable candidate package", 180_000);
+  assert.equal(readFileSync("candidate/SOURCE-COMMIT.txt", "utf8").trim(), candidateCommit);
+  const candidateHash = await digest(candidate.installer);
+  assert.ok(readFileSync("candidate/SHA256SUMS.txt", "utf8").toLowerCase().includes(candidateHash));
+  install(stable);
+  await withApp(stable, "index-v5", async (socket, samples, hardware) => {
+    const started = Date.now();
+    await search(socket, stable, candidateFile, withoutGames, "make-v5-index");
+    const done = Date.now();
+    await sleep(280);
+    report.preparations.v5 = { hardware, ms: done - started, resources: resourceUsage(samples, started, done) };
+    save();
+  });
+  linkSync(indexPath(candidateFile), indexPath(stableFile));
+  const v5Stamp = statSync(indexPath(candidateFile)).mtimeMs;
 
-const versionOf = async (file) => {
-  const fd = await import("node:fs/promises").then((fs) => fs.open(file, "r"));
-  try {
-    const bytes = Buffer.alloc(8);
-    await fd.read(bytes, 0, 8, 0);
-    assert.equal(bytes.toString("ascii", 0, 4), "ECSI");
-    return bytes.readUInt32LE(4);
-  } finally {
-    await fd.close();
-  }
-};
-assert.equal(await versionOf(indexPath(upstreamFile)), 4);
-assert.equal(await versionOf(indexPath(candidateFile)), 5);
+  const versionOf = async (file) => {
+    const fd = await import("node:fs/promises").then((fs) => fs.open(file, "r"));
+    try {
+      const bytes = Buffer.alloc(8);
+      await fd.read(bytes, 0, 8, 0);
+      assert.equal(bytes.toString("ascii", 0, 4), "ECSI");
+      return bytes.readUInt32LE(4);
+    } finally {
+      await fd.close();
+    }
+  };
+  assert.equal(await versionOf(indexPath(upstreamFile)), 4);
+  assert.equal(await versionOf(indexPath(candidateFile)), 5);
+  return v5Stamp;
+}
 
 async function collect(app) {
   install(app);
@@ -367,7 +371,7 @@ const click = (socket, selector, text = null) => until(
 );
 
 async function workspace(app, file) {
-  const documents = join(process.env.APPDATA, "io.github.rgilbery1234.chessora", "Index acceptance");
+  const documents = join(process.env.APPDATA, app === upstream ? "org.encroissant.app" : "io.github.rgilbery1234.chessora", "Index acceptance");
   mkdirSync(documents, { recursive: true });
   const pgn = "1. e4 (1. d4 d5 2. c4) e5 2. Nf3 Nc6 3. Bb5 a6 4. Ba4 Nf6 5. O-O Be7 6. Re1 b5";
   for (const color of ["white", "black"]) {
@@ -419,7 +423,7 @@ async function workspace(app, file) {
         await until(async () => (await invoke(socket, "get_engine_logs", { engine, tab })).length > 5, "Stockfish analysis");
         try {
           const expected = ruyFens.slice(1, 13).map((fen) => fen.split(" ")[0]);
-          await profileSearches(socket);
+          if (app !== upstream) await profileSearches(socket);
           await browser(socket, (expected) => {
             const roles = {pawn:"p", knight:"n", bishop:"b", rook:"r", queen:"q", king:"k"};
             window.indexNav = { expected, latencies: [], frames: [], started: null, index: -1 };
@@ -468,7 +472,7 @@ async function workspace(app, file) {
             "the correct board after 12 repeated arrow keys during Build and Stockfish",
             10000,
           );
-          value.navigation.searches = await evaluate(socket, "window.searchProfile");
+          if (app !== upstream) value.navigation.searches = await evaluate(socket, "window.searchProfile");
         } finally {
           await invoke(socket, "kill_engines", { tab });
         }
@@ -478,6 +482,21 @@ async function workspace(app, file) {
   return value;
 }
 
+if (stockOnly) {
+  await collect(upstream);
+  report.workspace = { upstream: await workspace(upstream, upstreamFile) };
+  assert.equal(await digest(stableFile), originalHash);
+  assert.equal(await digest(upstreamFile), originalHash);
+  report.databasePreserved = true;
+  report.storage = {
+    sqlite: statSync(stableFile).size,
+    v4: statSync(indexPath(upstreamFile)).size,
+  };
+  save();
+  process.exit(0);
+}
+
+const v5Stamp = await prepareCandidate();
 await collect(stable);
 report.workspace = {};
 try {
