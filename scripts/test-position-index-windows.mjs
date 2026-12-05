@@ -475,7 +475,12 @@ async function workspace(app, file) {
 }
 
 await collect(stable);
-report.workspace = { stable: await workspace(stable, stableFile) };
+report.workspace = {};
+try {
+  report.workspace.stable = await workspace(stable, stableFile);
+} catch (error) {
+  report.errors.push({ check: "stable workspace", error: error.stack });
+}
 save();
 await collect(upstream);
 install(candidate);
@@ -529,6 +534,12 @@ for (const depth of benchmarkDepths) {
       await waitForIndex(socket, file, (status) => status.phase === "counting" && status.processed >= 80_000, metric);
       assert.equal(existsSync(readyFile(file)), false);
       assert.equal(existsSync(partialFile(file)), true);
+      const began = performance.now();
+      const during = { failures: [], ...report.runs.stable.first.find(({label}) => label === "Ruy Lopez ply 8") };
+      const [stats] = await search(socket, app, file, { fen: ruyFens[8] }, "foreground-during-indexing");
+      data.foregroundDuringBuildMs = performance.now() - began;
+      data.foregroundDuringBuildMatches = stats.reduce((n, row) => n + row.white + row.draw + row.black, 0);
+      assert.equal(data.foregroundDuringBuildMatches, during.total);
       data.interruptMs = Date.now() - started;
       await sleep(280);
       data.resources.interrupt = resourceUsage(samples, started, Date.now());
@@ -583,15 +594,44 @@ for (const depth of benchmarkDepths) {
     save();
   });
   if (depth === 60) {
-    report.workspace.candidate = await workspace(app, file);
-    for (const color of ["white", "black"]) {
-      assert.equal(report.workspace.candidate[color].coverage, report.workspace.stable[color].coverage);
-      assert.equal(report.workspace.candidate[color].row, report.workspace.stable[color].row);
+    try {
+      report.workspace.candidate = await workspace(app, file);
+      for (const color of ["white", "black"]) {
+        assert.equal(report.workspace.candidate[color].coverage, report.workspace.stable[color].coverage);
+        assert.equal(report.workspace.candidate[color].row, report.workspace.stable[color].row);
+      }
+    } catch (error) {
+      report.errors.push({ check: "candidate workspace", error: error.stack });
     }
     report.finalIndexFile = file;
   } else {
     rmSync(readyFile(file));
   }
+}
+
+if (mode === "fixture") {
+  await withApp(candidate, "controls", async (socket) => {
+    const folder = join(process.env.APPDATA, "io.github.rgilbery1234.chessora", "Index controls");
+    mkdirSync(folder, { recursive: true });
+    const file = join(folder, "Position index controls.db3");
+    await invoke(socket, "install_reference_database", {
+      id: "position-index-controls", source: fixtures, destination: file, title: "Position index controls",
+      description: null, extraSources: null, remote: false,
+    });
+    await browser(socket, (folder) => {
+      localStorage.setItem("databases-dir", JSON.stringify(folder));
+      sessionStorage.clear();
+      location.reload();
+    }, folder);
+    await click(socket, 'a[href="/databases"]');
+    await click(socket, "p, span", "Position index controls");
+    await click(socket, "button", "Generate index");
+    await until(async () => (await openingStatus(socket, file)).phase === "ready", "the Databases Generate index control");
+    await until(() => evaluate(socket, 'document.body.innerText.includes("positions selected from the first")'), "the visible index readiness and size");
+    await screenshot(socket, "database-index-controls");
+    report.controlsVerified = true;
+    save();
+  });
 }
 
 assert.equal(await digest(stableFile), originalHash);

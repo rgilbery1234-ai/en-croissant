@@ -6,7 +6,7 @@ permissions:
   contents: read
   actions: read
 env:
-  CANDIDATE_COMMIT: 60cad783b7f180643f50102ba3b354aab03bb147
+  CANDIDATE_COMMIT: b61c20c8c94ebcbd5bfeb3d90df4411f00877c09
 jobs:
   build:
     if: github.repository == 'rgilbery1234-ai/en-croissant'
@@ -34,11 +34,11 @@ jobs:
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: ./src-tauri -> target
+          cache-on-failure: true
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint:ci
       - run: pnpm test
       - run: ./scripts/prepare-database-tools.ps1
-      - run: cargo test --locked --release --target x86_64-pc-windows-msvc --manifest-path src-tauri/Cargo.toml
       - name: Build the Windows executable for runner tests
         shell: pwsh
         run: |
@@ -49,6 +49,7 @@ jobs:
           Copy-Item "src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/$installer" internal-build/
           git rev-parse HEAD | Set-Content internal-build/SOURCE-COMMIT.txt
           "$((Get-FileHash "internal-build/$installer" -Algorithm SHA256).Hash)  $installer" | Set-Content internal-build/SHA256SUMS.txt
+      - run: cargo test --locked --release --target x86_64-pc-windows-msvc --manifest-path src-tauri/Cargo.toml
       - uses: actions/upload-artifact@v4
         with:
           name: opening-index-native-build
