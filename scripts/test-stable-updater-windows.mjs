@@ -61,6 +61,7 @@ const launch = () =>
   spawn(executable, [], {
     env: {
       ...process.env,
+      CHESSORA_PROFILE_SEARCH: "1",
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:
         "--remote-debugging-port=41778 --remote-debugging-address=127.0.0.1",
     },
@@ -143,6 +144,17 @@ async function openWebView() {
 }
 let app = launch();
 let socket;
+async function restart() {
+  socket.close();
+  runPowerShell("Get-Process chessora | ForEach-Object { [void]$_.CloseMainWindow() }");
+  await until(
+    () => !runPowerShell("(Get-Process chessora -ErrorAction SilentlyContinue).Id"),
+    "Chessora to close cleanly",
+  );
+  app = launch();
+  socket = await openWebView();
+}
+
 try {
   socket = await openWebView();
   assert.equal(await invoke(socket, "plugin:app|version", {}), previous);
@@ -227,19 +239,51 @@ try {
         .some((pid) => Number(pid) > 0 && Number(pid) !== app.pid),
     "Chessora to restart",
   );
-  socket.close();
   // A fresh controlled launch checks the persisted WebView profile even if the updater
   // relaunches the executable without the test runner's local DevTools environment.
-  runPowerShell("Get-Process chessora | ForEach-Object { [void]$_.CloseMainWindow() }");
-  await until(
-    () => !runPowerShell("(Get-Process chessora -ErrorAction SilentlyContinue).Id"),
-    "the updated app to close cleanly",
-  );
-  app = launch();
-  socket = await openWebView();
+  await restart();
   assert.equal(await invoke(socket, "plugin:app|version", {}), next);
   assert.deepEqual(await readSettings(socket), stored);
   assert.deepEqual(await search(socket), [moves, []]);
+  if (next === "0.16.0") {
+    const status = () => invoke(socket, "opening_index_status", { file: database });
+    assert.equal((await status()).phase, "missing");
+    await invoke(socket, "start_opening_index", { file: database, depth: 60 });
+    const built = await until(async () => {
+      const current = await status();
+      return ["ready", "failed"].includes(current.phase) && current;
+    }, "opening index generation");
+    assert.equal(built.phase, "ready", built.error);
+    assert.equal(built.processed, 1);
+    assert.equal(built.total, 1);
+    assert.equal(built.positions, 3);
+    const sidecarPath = `${database}.openings.sqlite3`;
+    const indexStat = statSync(sidecarPath);
+    assert.ok(indexStat.size > 0);
+    await restart();
+    assert.deepEqual(await status(), built);
+    await evaluate(
+      socket,
+      `(async () => {
+        const tauri = window.__TAURI_INTERNALS__;
+        const handler = tauri.transformCallback(({ payload }) => {
+          if (payload[0] === "stable-update-acceptance") window.stableSearchProfile = payload[1];
+        });
+        await tauri.invoke("plugin:event|listen", { event: "search_profile", handler, target: { kind: "Any" } });
+      })()`,
+    );
+    assert.deepEqual(await search(socket), [moves, []]);
+    const source = await until(
+      () => evaluate(socket, "window.stableSearchProfile?.source"),
+      "the search profile after restart",
+    );
+    assert.equal(source, "opening-index");
+    assert.equal(statSync(sidecarPath).mtimeMs, indexStat.mtimeMs);
+    assert.deepEqual(await readSettings(socket), stored);
+    console.log(
+      `Generated and reused the ${built.positions}-position opening index after upgrading.`,
+    );
+  }
   assert.equal(
     statSync(index).mtimeMs,
     indexModified,
