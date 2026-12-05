@@ -21,11 +21,13 @@ import { Chess } from "chessops/chess";
 import { makeFen, parseFen } from "chessops/fen";
 import { parseSan } from "chessops/san";
 import { connect, evaluate, invoke, until, webViewCommand } from "./windows-webview.mjs";
+import { openingPositions, measureCoverageOfIndex, verifyCorpusViaApp } from "./test-position-index-repertoire.mjs";
 
 assert.equal(process.platform, "win32");
 assert.equal(process.env.GITHUB_ACTIONS, "true", "Use a disposable Windows runner.");
 const [upstreamInstaller, stableInstaller, candidateCommit, directory, mode, stockfish] = process.argv.slice(2);
 assert.ok(["fixture", "gigabase"].includes(mode));
+const repertoireOnly = process.env.CHESSORA_REPERTOIRE_ONLY === "true";
 const workspaceOnly = process.env.CHESSORA_WORKSPACE_ONLY === "true";
 const output = resolve(directory);
 const work = join(process.env.RUNNER_TEMP, "Position index benchmark");
@@ -254,15 +256,17 @@ copyFileSync(stableFile, upstreamFile);
 linkSync(stableFile, candidateFile);
 const originalHash = await digest(stableFile);
 const withoutGames = { fen: ruyFens[0], filters: { player1: -1 } };
-install(upstream);
-await withApp(upstream, "legacy-index", async (socket, samples, hardware) => {
+if (!repertoireOnly) {
+  install(upstream);
+  await withApp(upstream, "legacy-index", async (socket, samples, hardware) => {
   const started = Date.now();
   await invoke(socket, "preload_reference_db", { file: upstreamFile }, 5 * 60_000);
   const done = Date.now();
   await sleep(280);
   report.preparations.legacy = { hardware, ms: done - started, resources: resourceUsage(samples, started, done) };
   save();
-}, 12);
+  }, 12);
+}
 async function prepareCandidate() {
   const artifact = "opening-index-native-build";
   const artifactRun = process.env.CANDIDATE_ARTIFACT_RUN || process.env.GITHUB_RUN_ID;
@@ -305,7 +309,7 @@ async function prepareCandidate() {
       await fd.close();
     }
   };
-  assert.equal(await versionOf(indexPath(upstreamFile)), 4);
+  if (!repertoireOnly) assert.equal(await versionOf(indexPath(upstreamFile)), 4);
   assert.equal(await versionOf(indexPath(candidateFile)), 5);
   return v5Stamp;
 }
@@ -370,6 +374,55 @@ const click = (socket, selector, text = null) => until(
   }, selector, text), text ?? selector,
 );
 
+async function beginBuildTrace(socket) {
+  await profileSearches(socket);
+  return browser(socket, () => {
+    const transport = window.__TAURI_INTERNALS__;
+    const original = transport.invoke;
+    const trace = [];
+    const wrapped = function (command, args, options) {
+      if (command === "search_position") {
+        trace.push({
+          tab: args.tabId,
+          includeGames: args.includeGames ?? null,
+          background: args.background ?? null,
+        });
+      }
+      return original.call(transport, command, args, options);
+    };
+    try { transport.invoke = wrapped; } catch { /* The Rust profile still observes samples. */ }
+    window.indexBuildTrace = trace;
+    return transport.invoke === wrapped;
+  });
+}
+
+async function moveAndSeeStatistics(socket, reply) {
+  await browser(socket, (reply) => {
+    const probe = window.indexMoveStatsProbe = { reply, started: null, elapsed: null };
+    const observe = () => {
+      const row = [...document.querySelectorAll("#topRight button:has(.mantine-Progress-root)")].find((button) =>
+        button.getClientRects().length && button.firstElementChild?.firstElementChild?.innerText.trim() === reply);
+      if (row) probe.elapsed = performance.now() - probe.started;
+      else requestAnimationFrame(observe);
+    };
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "ArrowRight") {
+        probe.started = performance.now();
+        requestAnimationFrame(observe);
+      }
+    }, { once: true, capture: true });
+  }, reply);
+  const key = { key: "ArrowRight", code: "ArrowRight", windowsVirtualKeyCode: 39, nativeVirtualKeyCode: 39 };
+  await webViewCommand(socket, "Input.dispatchKeyEvent", { ...key, type: "keyDown" });
+  await webViewCommand(socket, "Input.dispatchKeyEvent", { ...key, type: "keyUp" });
+  const elapsed = await until(
+    () => evaluate(socket, "window.indexMoveStatsProbe.elapsed"),
+    "updated visible Build move statistics for " + reply,
+    12000,
+  );
+  return { reply, elapsedMs: elapsed };
+}
+
 async function workspace(app, file) {
   const documents = join(process.env.APPDATA, app === upstream ? "org.encroissant.app" : "io.github.rgilbery1234.chessora", "Index acceptance");
   mkdirSync(documents, { recursive: true });
@@ -398,6 +451,7 @@ async function workspace(app, file) {
       );
       await click(socket, "button:has(.tabler-icon-zoom-check)");
       await click(socket, '[role="tab"]', "Practice");
+      const traced = repertoireOnly && app !== upstream && await beginBuildTrace(socket);
       const started = Date.now();
       await click(socket, '[role="tab"]', "Build");
       const result = await until(() => browser(socket, (minimum) => {
@@ -411,6 +465,14 @@ async function workspace(app, file) {
         return coverage > minimum ? { coverage, row: node.innerText } : null;
       }, mode === "gigabase" ? 3 : 0), color + " repertoire coverage", 120_000);
       value[color] = { ...result, ms: Date.now() - started };
+      if (repertoireOnly && color === "white") {
+        value.visibleStatistics = [];
+        const san = ruy.split(" ");
+        for (let ply = 1; ply <= 8; ply += 1) {
+          const reply = (Math.floor(ply / 2) + 1) + (ply % 2 ? "... " : ". ") + san[ply];
+          value.visibleStatistics.push(await moveAndSeeStatistics(socket, reply));
+        }
+      }
       if (color === "black" && stockfish) {
         const engine = "opening-index-stockfish";
         const tab = "opening-index-navigation";
@@ -424,7 +486,7 @@ async function workspace(app, file) {
         await until(async () => (await invoke(socket, "get_engine_logs", { engine, tab })).length > 5, "Stockfish analysis");
         try {
           const expected = ruyFens.slice(1, 13).map((fen) => fen.split(" ")[0]);
-          if (app !== upstream) await profileSearches(socket);
+          if (app !== upstream && !repertoireOnly) await profileSearches(socket);
           await browser(socket, (expected) => {
             const roles = {pawn:"p", knight:"n", bishop:"b", rook:"r", queen:"q", king:"k"};
             window.indexNav = { expected, latencies: [], frames: [], started: null, index: -1 };
@@ -478,12 +540,27 @@ async function workspace(app, file) {
           await invoke(socket, "kill_engines", { tab });
         }
       }
+      if (repertoireOnly) {
+        const profiles = await evaluate(socket, "window.searchProfile");
+        const calls = await evaluate(socket, "window.indexBuildTrace");
+        value[color].buildTrace = {
+          transportTraced: traced,
+          calls: calls.length,
+          sampleRequests: calls.filter(({ includeGames }) => includeGames !== false).length,
+          nativeSamples: profiles.filter(({ sample_ms }) => sample_ms !== 0).length,
+          sources: Object.fromEntries(Object.entries(Object.groupBy(profiles, p => p.source)).map(([source, rows]) => [source, rows.length])),
+        };
+        if (traced) assert.ok(calls.length > 0 && value[color].buildTrace.sampleRequests === 0);
+        assert.ok(profiles.length > 0 && value[color].buildTrace.nativeSamples === 0);
+        assert.ok(value[color].buildTrace.sources["opening-index"] > 0);
+      }
     }
   });
   return value;
 }
 
 const v5Stamp = await prepareCandidate();
+if (!repertoireOnly) {
 await collect(stable);
 report.workspace = {};
 try {
@@ -500,6 +577,7 @@ if (workspaceOnly) {
     report.errors.push({ check: "upstream workspace", error: error.stack });
   }
   save();
+}
 }
 install(candidate);
 const readyFile = (file) => file + ".openings.sqlite3";
@@ -535,6 +613,62 @@ function assertParity(data, stableData) {
   for (const pass of [data.first, data.repeat, data.restart]) {
     for (const row of pass ?? []) assert.deepEqual(row.rows, expected.get(row.label), row.label);
   }
+}
+
+if (repertoireOnly) {
+  const test = openingPositions(resolve("opening-corpus"), cases.map(({ fen }) => fen));
+  const depth = 60;
+  const file = candidateFile;
+  const data = report.repertoire = { metric: { timeline: [], peakBytes: 0, peakTemporaryBytes: 0 } };
+  await withApp(candidate, "independent-corpus-index", async (socket, samples, hardware) => {
+    const sampleDisk = () => {
+      const bytes = temporarySpace();
+      const ready = statSync(readyFile(file), { throwIfNoEntry: false })?.size ?? 0;
+      data.metric.peakBytes = Math.max(data.metric.peakBytes, bytes);
+      data.metric.peakTemporaryBytes = Math.max(data.metric.peakTemporaryBytes, Math.max(0, bytes - ready));
+    };
+    const interval = setInterval(sampleDisk, 100);
+    try {
+      const started = Date.now();
+      await startIndex(socket, file, depth);
+      data.ready = await waitForIndex(socket, file, (status) => status.phase === "ready", data.metric);
+      const done = Date.now();
+      await sleep(280);
+      data.constructionMs = done - started;
+      data.hardware = hardware;
+      data.resources = resourceUsage(samples, started, done);
+    } finally {
+      clearInterval(interval);
+    }
+    assert.equal(data.ready.total, expectedGames);
+    assert.equal(data.ready.processed, expectedGames);
+    save();
+  });
+  const corpus = measureCoverageOfIndex(readyFile(file), test);
+  Object.assign(data, corpus.facts);
+  assert.equal(data.completed.depth, depth);
+  assert.equal(data.completed.games, expectedGames);
+  console.log(JSON.stringify(corpus.facts));
+  save();
+  await withApp(candidate, "independent-repertoire", async (socket) => {
+    data.native = await verifyCorpusViaApp(
+      socket, corpus.hits, corpus.misses,
+      (fen, id) => search(socket, candidate, file, { fen }, id),
+      profileSearches,
+    );
+    save();
+  });
+  const interactive = join(work, "Previously unseen workspace.db3");
+  linkSync(file, interactive);
+  linkSync(indexPath(file), indexPath(interactive));
+  linkSync(readyFile(file), readyFile(interactive));
+  report.workspace = { candidate: await workspace(candidate, interactive) };
+  assert.equal(await digest(stableFile), originalHash);
+  assert.equal(await digest(file), originalHash);
+  assert.equal(statSync(indexPath(file)).mtimeMs, v5Stamp);
+  report.databasePreserved = true;
+  save();
+  process.exit(0);
 }
 
 for (const depth of benchmarkDepths) {
