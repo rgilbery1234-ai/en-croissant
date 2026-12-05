@@ -1,0 +1,49 @@
+name: Validate the signed Chessora 0.16.0 draft and recovery on Windows
+on:
+  push:
+    branches: [test/stable-0.16.0]
+permissions:
+  contents: read
+jobs:
+  install:
+    if: github.repository == 'rgilbery1234-ai/en-croissant'
+    permissions:
+      contents: write
+    runs-on: windows-2022
+    timeout-minutes: 12
+    env:
+      CHESSORA_PRESERVE_FROM: '0.15.11'
+      CHESSORA_PRESERVE_TO: '0.16.0'
+      CHESSORA_VERIFY_STABLE_SEARCH: 'true'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Download and verify both installers
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $baseline = 'Chessora_0.15.11_x64-setup.exe'
+          $candidate = 'Chessora_0.16.0_x64-setup.exe'
+          New-Item -ItemType Directory -Path installers | Out-Null
+          curl.exe -fsSL --retry 3 -o "installers/$baseline" "https://github.com/rgilbery1234-ai/en-croissant/releases/download/chessora-v0.15.11/$baseline"
+          if ((Get-FileHash "installers/$baseline" -Algorithm SHA256).Hash -ne '24c433ae4e417ad3eb98dec3ad2a837d93b8c9ff0bba60d9da61a7b3d4791119') {
+            throw 'The recovery installer checksum does not match the released 0.15.11 installer.'
+          }
+          gh release download chessora-v0.16.0 --dir installers --pattern $candidate --pattern SHA256SUMS.txt
+          $checksum = (Get-Content installers/SHA256SUMS.txt | Where-Object { $_.EndsWith("  $candidate") }) -split '\s+', 2
+          if ((Get-FileHash "installers/$candidate" -Algorithm SHA256).Hash -ne $checksum[0]) {
+            throw 'The candidate installer checksum does not match the signed draft.'
+          }
+      - name: Verify native upgrade, index reuse and recovery
+        run: node scripts/test-preserve-stable-profile-windows.mjs installers/Chessora_0.15.11_x64-setup.exe installers/Chessora_0.16.0_x64-setup.exe verification --recovery
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chessora-0.16.0-signed-upgrade-and-recovery
+          path: verification/
+          if-no-files-found: error
