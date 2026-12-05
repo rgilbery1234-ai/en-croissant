@@ -41,7 +41,7 @@ jobs:
       - name: Test the three installed applications on identical SQLite bytes
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node scripts/test-search-restoration-windows.mjs upstream.exe stable.exe auto 576c2f382135bd96e31bbe31fd5fca896dd5fa05 benchmark-results ${{ matrix.dataset }}
+        run: node scripts/test-search-restoration-windows.mjs upstream.exe stable.exe auto e0bea5701315480308e54b34011e6c851eb75a7a benchmark-results ${{ matrix.dataset }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
