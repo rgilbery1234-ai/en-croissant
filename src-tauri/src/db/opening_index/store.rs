@@ -158,16 +158,7 @@ pub(super) fn read_counts(
         .optional()
         .map_err(sqlite)?;
     let Some(stats) = stats else { return Ok(None) };
-    let Some((stored_crc, entries)) = stats.split_first_chunk::<4>() else {
-        return Err(invalid("Opening index stats are truncated."));
-    };
-    if entries.is_empty()
-        || entries.len() % STAT_BYTES != 0
-        || entries.len() > MAX_STATS * STAT_BYTES
-        || checksum(position, entries) != u32::from_le_bytes(*stored_crc)
-    {
-        return Err(invalid("Opening index stats failed their integrity check."));
-    }
+    let entries = validated_entries(position, &stats)?;
     let mut result = Vec::with_capacity(entries.len() / STAT_BYTES);
     for entry in entries.chunks_exact(STAT_BYTES) {
         let move_code = u16::from_le_bytes(entry[..2].try_into().unwrap());
@@ -183,6 +174,62 @@ pub(super) fn read_counts(
         result.push((move_code, counts));
     }
     Ok(Some(result))
+}
+
+fn validated_entries<'a>(position: &PositionKey, stats: &'a [u8]) -> io::Result<&'a [u8]> {
+    let Some((stored_crc, entries)) = stats.split_first_chunk::<4>() else {
+        return Err(invalid("Opening index stats are truncated."));
+    };
+    if entries.is_empty()
+        || entries.len() % STAT_BYTES != 0
+        || entries.len() > MAX_STATS * STAT_BYTES
+        || checksum(position, entries) != u32::from_le_bytes(*stored_crc)
+    {
+        return Err(invalid("Opening index stats failed their integrity check."));
+    }
+    Ok(entries)
+}
+
+fn check_structure(db: &Connection, message: &str) -> io::Result<()> {
+    let checked: String = db
+        .query_row("PRAGMA quick_check(1)", [], |row| row.get(0))
+        .map_err(sqlite)?;
+    if checked != "ok" {
+        return Err(invalid(message));
+    }
+    Ok(())
+}
+
+pub(super) fn validate_ready(db: &Connection, positions: u32) -> io::Result<()> {
+    check_structure(db, "The opening index failed its SQLite integrity check.")?;
+    let mut query = db
+        .prepare("SELECT position, stats FROM openings")
+        .map_err(sqlite)?;
+    let mut rows = query.query([]).map_err(sqlite)?;
+    let mut count = 0;
+    while let Some(row) = rows.next().map_err(sqlite)? {
+        let key = row
+            .get_ref(0)
+            .map_err(sqlite)?
+            .as_blob()
+            .map_err(io::Error::other)?;
+        let stats = row
+            .get_ref(1)
+            .map_err(sqlite)?
+            .as_blob()
+            .map_err(io::Error::other)?;
+        let key = key
+            .try_into()
+            .map_err(|_| invalid("Opening index position key is invalid."))?;
+        validated_entries(key, stats)?;
+        count += 1;
+    }
+    if count != positions {
+        return Err(invalid(
+            "The opening index is missing completed position rows.",
+        ));
+    }
+    Ok(())
 }
 
 fn checksum(position: &PositionKey, entries: &[u8]) -> u32 {
@@ -207,7 +254,9 @@ pub(super) fn work(file: &Path, stamp: &str, depth: u8, total: u32) -> io::Resul
         }
         let db = open_sidecar(file, false)?;
         identify(&db)?;
-        if checkpoint(&db, stamp, depth)?.is_some() {
+        if checkpoint(&db, stamp, depth).is_ok_and(|saved| saved.is_some())
+            && check_structure(&db, "The opening index checkpoint is damaged.").is_ok()
+        {
             return Ok(db);
         }
         drop(db);
@@ -270,7 +319,9 @@ pub(super) fn partial(source: &Path, stamp: &str) -> io::Result<Option<IndexProg
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
-    let db = open_sidecar(&file, true)?;
+    // A terminated writer can leave a hot rollback journal. Opening this derived
+    // database read-write allows SQLite to recover it before reading the checkpoint.
+    let db = open_sidecar(&file, false)?;
     identify(&db)?;
     db.query_row(
         "SELECT processed, total, depth, (SELECT COALESCE(MAX(id)+1,0) FROM positions) FROM checkpoint WHERE stamp=?",
@@ -419,14 +470,11 @@ pub(super) fn publish(
     )
     .map_err(sqlite)?;
     tx.commit().map_err(sqlite)?;
-    let checked: String = db
-        .query_row("PRAGMA quick_check(1)", [], |row| row.get(0))
-        .map_err(sqlite)?;
-    if checked != "ok" {
-        return Err(invalid(
-            "The completed opening index failed its SQLite integrity check.",
-        ));
-    }
+    check_structure(
+        &db,
+        "The completed opening index failed its SQLite integrity check.",
+    )?;
+    progress(positions)?;
     drop(db);
     verify_source()?;
     let bytes = temporary.as_file().metadata()?.len();

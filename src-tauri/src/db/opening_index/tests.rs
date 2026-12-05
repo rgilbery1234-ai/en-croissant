@@ -177,6 +177,9 @@ fn checkpoint_survives_pause_and_ignores_stale_or_corrupt_data() {
         Outcome::All
     )
     .is_err());
+    assert!(status(&file).is_err());
+    build(&file, 20, |_| Ok(())).unwrap();
+    assert_eq!(status(&file).unwrap().unwrap().phase, Phase::Ready);
     let db = Connection::open(&file).unwrap();
     add_game(&db, None, "e4", "1-0");
     drop(db);

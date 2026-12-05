@@ -53,7 +53,8 @@ fn stamp_token(stamp: DatabaseStamp) -> String {
 
 pub(super) fn status(file: &Path) -> io::Result<Option<IndexProgress>> {
     let stamp = stamp_token(DatabaseStamp::read(file)?);
-    if let Some((_, status)) = store::ready(file, &stamp)? {
+    if let Some((db, status)) = store::ready(file, &stamp)? {
+        store::validate_ready(&db, status.positions)?;
         return Ok(Some(status));
     }
     store::partial(file, &stamp)
@@ -355,8 +356,8 @@ pub(super) fn build(
     let _lock = file_lock(file)?;
     let stamp = DatabaseStamp::read(file)?;
     let token = stamp_token(stamp);
-    if let Ok(Some((_, status))) = store::ready(file, &token) {
-        if status.depth == depth {
+    if let Ok(Some((db, status))) = store::ready(file, &token) {
+        if status.depth == depth && store::validate_ready(&db, status.positions).is_ok() {
             return Ok(status);
         }
     }
