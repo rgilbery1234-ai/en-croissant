@@ -47,6 +47,8 @@ jobs:
           $installer = 'Chessora_0.15.11_x64-setup.exe'
           New-Item -ItemType Directory -Path internal-build | Out-Null
           Copy-Item "src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/$installer" internal-build/
+          Copy-Item LICENSE, docs/THIRD-PARTY.md, docs/EDITION.md internal-build/
+          git archive --format=zip --output=internal-build/Chessora-source.zip HEAD
           git rev-parse HEAD | Set-Content internal-build/SOURCE-COMMIT.txt
           "$((Get-FileHash "internal-build/$installer" -Algorithm SHA256).Hash)  $installer" | Set-Content internal-build/SHA256SUMS.txt
       - run: cargo test --locked --release --target x86_64-pc-windows-msvc --manifest-path src-tauri/Cargo.toml

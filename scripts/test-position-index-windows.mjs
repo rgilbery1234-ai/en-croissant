@@ -400,15 +400,16 @@ async function workspace(app, file) {
       await click(socket, '[role="tab"]', "Practice");
       const started = Date.now();
       await click(socket, '[role="tab"]', "Build");
-      const result = await until(() => browser(socket, () => {
+      const result = await until(() => browser(socket, (minimum) => {
         const panel = document.querySelector("#topRight");
         const node = [...(panel?.querySelectorAll("button:has(.mantine-Progress-root)") ?? [])]
           .find((element) => element.getClientRects().length && element.textContent.includes("e4"));
         const bar = node?.querySelectorAll(".mantine-Progress-root")[1]?.querySelector("[aria-valuenow]");
         if (!bar || !node.getClientRects().length) return null;
         const coverage = Number(bar.getAttribute("aria-valuenow"));
-        return coverage > 0 ? { coverage, row: node.innerText } : null;
-      }), color + " repertoire coverage", 60_000);
+        // A saved move has a 3% minimum-width placeholder while coverage is pending.
+        return coverage > minimum ? { coverage, row: node.innerText } : null;
+      }, mode === "gigabase" ? 3 : 0), color + " repertoire coverage", 120_000);
       value[color] = { ...result, ms: Date.now() - started };
       if (color === "black" && stockfish) {
         const engine = "opening-index-stockfish";
@@ -493,7 +494,11 @@ try {
 save();
 await collect(upstream);
 if (workspaceOnly) {
-  report.workspace.upstream = await workspace(upstream, upstreamFile);
+  try {
+    report.workspace.upstream = await workspace(upstream, upstreamFile);
+  } catch (error) {
+    report.errors.push({ check: "upstream workspace", error: error.stack });
+  }
   save();
 }
 install(candidate);
