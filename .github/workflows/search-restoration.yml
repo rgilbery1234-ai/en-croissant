@@ -1,0 +1,50 @@
+name: Compare Chessora search restoration with original En Croissant
+on:
+  push:
+    branches: [test/restore-search-performance]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare:
+    if: github.repository == 'rgilbery1234-ai/en-croissant'
+    runs-on: windows-2022
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        dataset: [fixture, gigabase]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: '10.32.1'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Verify the two released installers
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          curl.exe -fsSL --retry 3 -o upstream.exe https://github.com/franciscoBSalgueiro/en-croissant/releases/download/v0.15.1/en-croissant_0.15.1_x64-setup.exe
+          if ((Get-FileHash upstream.exe -Algorithm SHA256).Hash -ne '47e09ae4bf6db2f41bca4f82c23efc578148bbbcc91fa114300cb8f65f8a0219') {
+            throw 'Upstream installer checksum mismatch.'
+          }
+          curl.exe -fsSL --retry 3 -o stable.exe https://github.com/rgilbery1234-ai/en-croissant/releases/download/chessora-v0.15.10/Chessora_0.15.10_x64-setup.exe
+          if ((Get-FileHash stable.exe -Algorithm SHA256).Hash -ne '27d59ababb5367826f56917b11f6963b57557ca49f94180600233a2bdc92c1ff') {
+            throw 'Stable installer checksum mismatch.'
+          }
+      - name: Test the three installed applications on identical SQLite bytes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/test-search-restoration-windows.mjs upstream.exe stable.exe auto 576c2f382135bd96e31bbe31fd5fca896dd5fa05 benchmark-results ${{ matrix.dataset }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: chessora-search-restoration-${{ matrix.dataset }}
+          path: benchmark-results/
+          if-no-files-found: error
