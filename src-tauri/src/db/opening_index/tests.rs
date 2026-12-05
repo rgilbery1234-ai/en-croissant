@@ -164,6 +164,25 @@ fn expanded_tiers_preserve_ready_counts_until_the_replacement_is_verified() {
 }
 
 #[test]
+fn discovery_ranks_distinct_games_across_shards_before_applying_capacity() {
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("games.db3");
+    let db = new_db(&file);
+    add_game(&db, None, "e4 e5 Nf3", "1-0");
+    add_game(&db, None, "e4 c5 Nf3", "0-1");
+    add_game(&db, None, "Nf3 Nf6 Ng1 Ng8 Nf3 Nf6", "1/2-1/2");
+    let selected = super::expanded::discover(&db, &file, 20, 3, 2, |_, _, _| Ok(())).unwrap();
+    let mut expected = [
+        position::key(&Chess::default()),
+        position::key(&chess(
+            "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1",
+        )),
+    ];
+    expected.sort_unstable();
+    assert_eq!(selected, expected);
+}
+
+#[test]
 fn checkpoint_survives_pause_and_ignores_stale_or_corrupt_data() {
     let directory = tempfile::tempdir().unwrap();
     let file = directory.path().join("games.db3");

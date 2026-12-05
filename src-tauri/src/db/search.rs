@@ -604,7 +604,7 @@ fn query_pool(background: bool, speculative: bool) -> Result<&'static rayon::Thr
         let threads = std::thread::available_parallelism()
             .map_or(1, |cores| (cores.get() - 1).clamp(1, limit));
         let builder = rayon::ThreadPoolBuilder::new().num_threads(threads);
-        if speculative {
+        if background || speculative {
             builder
                 .start_handler(|_| opening_index::tasks::lower_priority())
                 .build()

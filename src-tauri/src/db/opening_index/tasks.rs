@@ -11,6 +11,7 @@ use std::{
 
 use serde::Serialize;
 use specta::Type;
+use sysinfo::SystemExt;
 use tauri::Manager;
 
 use crate::AppState;
@@ -221,6 +222,19 @@ pub(crate) async fn start_opening_index(
     let capacity = capacity.unwrap_or(DEFAULT_CAPACITY);
     if !CAPACITIES.contains(&capacity) {
         return Err("Unsupported opening index capacity.".into());
+    }
+    if capacity != DEFAULT_CAPACITY {
+        let mut system = sysinfo::System::new();
+        system.refresh_memory();
+        let count = u64::from(capacity);
+        let table = (count + count / 3 + 1).next_power_of_two() * 8;
+        let required = count * 45 + table + 384 * 1024 * 1024;
+        if system.available_memory() < required {
+            return Err(format!(
+                "An expanded opening index needs {} MiB of available memory. Close other applications or choose a smaller capacity.",
+                required.div_ceil(1024 * 1024)
+            ));
+        }
     }
     let task_state = app.state::<OpeningIndexTasks>();
     let mut tasks = task_state.0.lock().unwrap();

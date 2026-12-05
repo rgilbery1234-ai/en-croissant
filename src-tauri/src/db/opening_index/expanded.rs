@@ -132,12 +132,16 @@ pub(super) fn discovery_space(total: u32, depth: u8) -> u64 {
     u64::from(total) * (u64::from(depth) + 1) * RECORD_BYTES as u64
 }
 
+pub(super) fn discard(file: &Path) -> io::Result<()> {
+    remove_workspace(&store::sibling(file, ".openings.discovery"))
+}
+
 struct Workspace(PathBuf);
 
 impl Workspace {
     fn create(source: &Path) -> io::Result<Self> {
         let path = store::sibling(source, ".openings.discovery");
-        remove_workspace(&path)?;
+        discard(source)?;
         fs::create_dir(&path)?;
         if let Err(error) = fs::write(path.join("owner"), DISCOVERY_MARKER) {
             let _ = fs::remove_dir(&path);

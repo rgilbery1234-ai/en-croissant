@@ -349,4 +349,31 @@ mod tests {
         assert!(cache.get(&key(1), false).is_none());
         assert_eq!(cache.results.len(), SearchCache::MAX_RESULTS);
     }
+
+    #[test]
+    fn verified_empty_build_positions_survive_restart_and_database_changes_invalidate_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("test.db3");
+        let cache_path = dir.path().join("cached.sqlite");
+        std::fs::write(&file, "old").unwrap();
+        let key = || {
+            SearchKey::new(
+                &file,
+                DatabaseStamp::read(&file).unwrap(),
+                "exact",
+                "position".into(),
+                &GameQuery::default(),
+            )
+        };
+        let before = key();
+        {
+            let mut cache = DiskSearchCache::open(&cache_path).unwrap();
+            cache.remember(&before, &SearchSummary::default());
+            assert!(cache.get(&before, false).is_none());
+        }
+        let cache = DiskSearchCache::open(&cache_path).unwrap();
+        assert!(cache.learned(&before).unwrap().openings.is_empty());
+        std::fs::write(&file, "new database stamp").unwrap();
+        assert!(cache.learned(&key()).is_none());
+    }
 }

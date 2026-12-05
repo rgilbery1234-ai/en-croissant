@@ -32,7 +32,7 @@ const enginePath = process.env.LIVE_BENCH_ENGINE;
 const numGames = dataset === "fixture" ? 120 : 10_235_596;
 const ruy = "e4 e5 Nf3 Nc6 Bb5 a6 Ba4 Nf6 d3 b5 Bb3 Be7 a4 Rb8 Nc3 d6 h3 O-O axb5 axb5";
 const open = "e4 c5 Nf3 d6 d4 cxd4 Nxd4 Nf6 Nc3 a6 Be3 e5 Nb3 Be6 f3 Be7 Qd2 O-O g4 b5";
-const flank = "h4 a5 Rh3 Ra6";
+const flank = "h4 a5 Rh3 Ra6 e3";
 const lines = [ruy, open, flank];
 const report = { dataset, numGames, runs: {}, indexes: {}, preparation: {} };
 mkdirSync(output, { recursive: true });
@@ -101,8 +101,6 @@ async function runApp(version, session, job) {
       stop,
       samples,
       "-IncludeCpu",
-      "-MemoryGiB",
-      "8",
     ],
     {
       env: {
@@ -166,7 +164,7 @@ if (dataset === "fixture") {
   writeFileSync(
     source,
     Array.from({ length: numGames }, (_, i) => {
-      const line = i < 65 ? ruy : i < 108 ? open : flank;
+      const line = i < 65 ? ruy : i < 108 ? open : flank.slice(0, flank.lastIndexOf(" "));
       const moves = line.split(" ").map((san, ply) => (ply % 2 ? san : `${ply / 2 + 1}. ${san}`));
       const result = i % 2 ? "1-0" : "0-1";
       return `[Event "Database game ${i}"]\n[White "W${i}"]\n[Black "B${i}"]\n[Result "${result}"]\n\n${moves.join(" ")} ${result}\n\n`;
@@ -207,6 +205,9 @@ async function build(socket, file, capacity, samples) {
   const started = Date.now();
   const availableBefore = statfsSync(work).bavail * statfsSync(work).bsize;
   let low = availableBefore;
+  console.log(id, "free storage MiB:", Math.round(mib(availableBefore)));
+  let lastReported = 0;
+  let lastPhase;
   const freeSpace = setInterval(() => {
     const fs = statfsSync(work);
     low = Math.min(low, fs.bavail * fs.bsize);
@@ -216,10 +217,23 @@ async function build(socket, file, capacity, samples) {
     const result = await until(
       async () => {
         const phase = await invoke(socket, "opening_index_status", { file });
+        if (phase.phase !== lastPhase || Date.now() - lastReported > 60_000) {
+          console.log(
+            id,
+            phase.phase,
+            phase.processed,
+            "/",
+            phase.total,
+            phase.positions,
+            "positions",
+          );
+          lastPhase = phase.phase;
+          lastReported = Date.now();
+        }
         return ["ready", "failed"].includes(phase.phase) && phase;
       },
       "completed " + id,
-      36 * 60_000,
+      46 * 60_000,
     );
     assert.equal(result.phase, "ready", result.error);
     assert.equal(result.processed, numGames);

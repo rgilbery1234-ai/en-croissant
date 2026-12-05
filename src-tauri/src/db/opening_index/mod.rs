@@ -371,6 +371,7 @@ fn file_lock(file: &Path) -> io::Result<fs::File> {
 
 pub(super) fn discard(file: &Path) -> io::Result<()> {
     let _lock = file_lock(file)?;
+    expanded::discard(file)?;
     store::discard_work(file)
 }
 
@@ -390,14 +391,19 @@ pub(super) fn build(
     let stamp = DatabaseStamp::read(file)?;
     let token = stamp_token(stamp);
     if let Ok(Some((db, mut status))) = store::ready(file, &token) {
-        status.capacity = store::ready_capacity(&db)?;
-        if status.depth == depth
-            && status.capacity == capacity
-            && (capacity != DEFAULT_CAPACITY
-                || store::validate_ready(&db, status.positions).is_ok())
-        {
-            return Ok(status);
+        if let Ok(completed) = store::ready_capacity(&db) {
+            status.capacity = completed;
+            if status.depth == depth
+                && status.capacity == capacity
+                && (capacity != DEFAULT_CAPACITY
+                    || store::validate_ready(&db, status.positions).is_ok())
+            {
+                return Ok(status);
+            }
         }
+    }
+    if capacity != DEFAULT_CAPACITY {
+        expanded::discard(file)?;
     }
     let source = store::open_source(file)?;
     let total: u32 = source
