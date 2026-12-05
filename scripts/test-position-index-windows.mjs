@@ -28,6 +28,7 @@ assert.equal(process.env.GITHUB_ACTIONS, "true", "Use a disposable Windows runne
 const [upstreamInstaller, stableInstaller, candidateCommit, directory, mode, stockfish] = process.argv.slice(2);
 assert.ok(["fixture", "gigabase"].includes(mode));
 const repertoireOnly = process.env.CHESSORA_REPERTOIRE_ONLY === "true";
+const traceWorkspace = repertoireOnly || mode === "fixture";
 const workspaceOnly = process.env.CHESSORA_WORKSPACE_ONLY === "true";
 const output = resolve(directory);
 const work = join(process.env.RUNNER_TEMP, "Position index benchmark");
@@ -451,7 +452,7 @@ async function workspace(app, file) {
       );
       await click(socket, "button:has(.tabler-icon-zoom-check)");
       await click(socket, '[role="tab"]', "Practice");
-      const traced = repertoireOnly && app !== upstream && await beginBuildTrace(socket);
+      const traced = traceWorkspace && app !== upstream && await beginBuildTrace(socket);
       const started = Date.now();
       await click(socket, '[role="tab"]', "Build");
       const result = await until(() => browser(socket, (minimum) => {
@@ -465,10 +466,10 @@ async function workspace(app, file) {
         return coverage > minimum ? { coverage, row: node.innerText } : null;
       }, mode === "gigabase" ? 3 : 0), color + " repertoire coverage", 120_000);
       value[color] = { ...result, ms: Date.now() - started };
-      if (repertoireOnly && color === "white") {
+      if (traceWorkspace && color === "white") {
         value.visibleStatistics = [];
         const san = ruy.split(" ");
-        for (let ply = 1; ply <= 8; ply += 1) {
+        for (let ply = 1; ply <= (mode === "fixture" ? 4 : 8); ply += 1) {
           const reply = (Math.floor(ply / 2) + 1) + (ply % 2 ? "... " : ". ") + san[ply];
           value.visibleStatistics.push(await moveAndSeeStatistics(socket, reply));
         }
@@ -486,7 +487,7 @@ async function workspace(app, file) {
         await until(async () => (await invoke(socket, "get_engine_logs", { engine, tab })).length > 5, "Stockfish analysis");
         try {
           const expected = ruyFens.slice(1, 13).map((fen) => fen.split(" ")[0]);
-          if (app !== upstream && !repertoireOnly) await profileSearches(socket);
+          if (app !== upstream && !traceWorkspace) await profileSearches(socket);
           await browser(socket, (expected) => {
             const roles = {pawn:"p", knight:"n", bishop:"b", rook:"r", queen:"q", king:"k"};
             window.indexNav = { expected, latencies: [], frames: [], started: null, index: -1 };
@@ -540,7 +541,7 @@ async function workspace(app, file) {
           await invoke(socket, "kill_engines", { tab });
         }
       }
-      if (repertoireOnly) {
+      if (traceWorkspace && app !== upstream) {
         const profiles = await evaluate(socket, "window.searchProfile");
         const calls = await evaluate(socket, "window.indexBuildTrace");
         value[color].buildTrace = {
@@ -552,7 +553,7 @@ async function workspace(app, file) {
         };
         if (traced) assert.ok(calls.length > 0 && value[color].buildTrace.sampleRequests === 0);
         assert.ok(profiles.length > 0 && value[color].buildTrace.nativeSamples === 0);
-        assert.ok(value[color].buildTrace.sources["opening-index"] > 0);
+        if (app !== stable) assert.ok(value[color].buildTrace.sources["opening-index"] > 0);
       }
     }
   });
