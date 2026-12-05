@@ -388,15 +388,17 @@ async function trackMove(socket, expectedFen, from, to) {
       function frame(now) {
         if (window.liveMoveProbe !== probe) return;
         if (probe.begin !== null) {
+          const observedAt = performance.now();
           if (probe.previous !== undefined) probe.frames.push(now - probe.previous);
           probe.previous = now;
-          if (probe.boardMs === null && boardFen() === target) probe.boardMs = now - probe.begin;
+          if (probe.boardMs === null && boardFen() === target)
+            probe.boardMs = observedAt - probe.begin;
           const latest = window.liveTrace.search_profile.findLast(
             (item) => item.at >= probe.begin && item.payload[0].endsWith(":build-position"),
           );
           const panel = document.querySelector("#topRight .mantine-ScrollArea-root");
           if (probe.boardMs !== null && latest && panel) {
-            probe.visibleMs = now - probe.begin;
+            probe.visibleMs = observedAt - probe.begin;
             probe.source = latest.payload[1].source;
             probe.searchMs = latest.payload[1].total_ms;
             probe.rows = [...panel.querySelectorAll("button:has(.mantine-Progress-root)")].map(
@@ -451,7 +453,7 @@ async function navigationKey(socket, key, code) {
 async function manual(socket, file, label) {
   await newRepertoire(socket, file, "Manual " + label);
   await listen(socket);
-  const result = { moves: [], stats: [], notation: [] };
+  const result = { moves: [], stats: [] };
   const fen = makeFen(Chess.default().toSetup());
   const engine = "live-stockfish";
   const stockfish = { engine, tab: label + "-engine" };
@@ -591,24 +593,27 @@ await runApp(candidateVersion, "candidate", async (socket, samples) => {
 });
 
 await runApp(candidateVersion, "restart", async (socket) => {
+  await newRepertoire(socket, other, "Manual after restart");
   await listen(socket);
-  // A new repertoire consults the same stored key, including positions lacking games.
-  const rare = report.runs.candidate.moves.at(-1).fen;
-  const previous = await stats(socket, other, rare, "restart-rare");
-  const source = await until(
-    () =>
-      browser(
-        socket,
-        () =>
-          window.liveTrace.search_profile.find(({ payload }) => payload[0] === "restart-rare")
-            ?.payload[1].source,
-      ),
-    "restarted position result",
-  );
-  assert.ok(["repertoire-index", "opening-index"].includes(source), source);
-  assert.deepEqual(previous, await stats(socket, other, rare, "revisit-rare"));
+  const board = Chess.default();
+  const moves = [];
+  for (const san of flank.split(" ")) {
+    const move = parseSan(board, san);
+    assert.ok(move);
+    board.play(move);
+    moves.push(
+      await trackMove(socket, makeFen(board.toSetup()), makeSquare(move.from), makeSquare(move.to)),
+    );
+  }
+  const rare = makeFen(board.toSetup());
+  const source = moves.at(-1).source;
+  if (dataset === "fixture") assert.equal(source, "repertoire-index");
+  else assert.ok(["repertoire-index", "opening-index"].includes(source), source);
+  const exact = report.runs.candidate.stats.find(({ fen }) => fen === rare)?.result;
+  assert.deepEqual(await stats(socket, other, rare, "revisit-rare"), exact);
+  if (dataset === "fixture") assert.deepEqual(exact, [[], []]);
   assert.ok(existsSync(sidecar(other)));
-  report.restart = { source };
+  report.restart = { source, moves };
 });
 assert.equal(await hash(db), report.source.dataSha256);
 assert.equal(await hash(other), report.source.dataSha256);
