@@ -608,6 +608,7 @@ for (const depth of benchmarkDepths) {
       report.errors.push({ check: "candidate workspace", error: error.stack });
     }
     report.finalIndexFile = file;
+    save();
   } else {
     rmSync(readyFile(file));
   }
@@ -629,8 +630,13 @@ if (mode === "fixture") {
     }, folder);
     await click(socket, 'a[href="/databases"]');
     await click(socket, "p, span", "Position index controls");
-    await click(socket, "button", "Generate index");
-    await until(async () => (await openingStatus(socket, file)).phase === "ready", "the Databases Generate index control");
+    // The control is present but disabled while its first native status request is pending.
+    await click(socket, "button:enabled", "Generate index");
+    const current = await until(async () => {
+      const status = await openingStatus(socket, file);
+      return ["ready", "failed"].includes(status.phase) && status;
+    }, "the Databases Generate index control");
+    assert.equal(current.phase, "ready", current.error);
     await until(() => evaluate(socket, 'document.body.innerText.includes("positions selected from the first")'), "the visible index readiness and size");
     await screenshot(socket, "database-index-controls");
     report.controlsVerified = true;
