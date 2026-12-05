@@ -1,4 +1,4 @@
-import { Alert, Button, Group, Progress, Stack, Text } from "@mantine/core";
+import { Alert, Button, Group, Progress, Select, Stack, Text } from "@mantine/core";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import useSWR from "swr";
@@ -6,15 +6,23 @@ import { commands, type OpeningIndexPhase } from "@/bindings";
 import { formatBytes, formatDuration, formatNumber } from "@/utils/format";
 import { unwrap } from "@/utils/unwrap";
 
+const capacities = [1, 5, 10, 20].map((n) => n * 1_000_000);
 const activePhases: OpeningIndexPhase[] = ["discovering", "counting", "saving", "stopping"];
 
-export default function OpeningIndexControl({ file }: { file: string }) {
+export default function OpeningIndexControl({
+  file,
+  gameCount,
+}: {
+  file: string;
+  gameCount: number;
+}) {
   const { t } = useTranslation();
   const { data, error, mutate } = useSWR(
     ["opening-index", file],
     () => commands.openingIndexStatus(file).then(unwrap),
     { refreshInterval: (status) => (status && activePhases.includes(status.phase) ? 750 : 0) },
   );
+  const [selectedCapacity, setSelectedCapacity] = useState<number>();
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string>();
   const phaseLabels = {
@@ -30,6 +38,12 @@ export default function OpeningIndexControl({ file }: { file: string }) {
   const phase = data?.phase;
   const active = phase != null && activePhases.includes(phase);
   const paused = phase === "paused";
+  const capacity =
+    (paused ? data?.capacity : (selectedCapacity ?? data?.capacity)) ?? capacities[0];
+  const ready = phase === "ready";
+  const building = active || paused;
+  const offersBuild = !active && (!ready || capacity !== data?.capacity);
+  const diskEstimate = Math.max(gameCount * 61 * 46, capacity * 384) + 64 * 1024 * 1024;
   const message =
     actionError ?? data?.error ?? (error instanceof Error ? error.message : undefined);
 
@@ -39,7 +53,7 @@ export default function OpeningIndexControl({ file }: { file: string }) {
     try {
       unwrap(
         action === "start"
-          ? await commands.startOpeningIndex(file, data?.phase === "paused" ? data.depth : null)
+          ? await commands.startOpeningIndex(file, paused ? (data?.depth ?? null) : null, capacity)
           : await commands.stopOpeningIndex(file, action === "cancel"),
       );
       await mutate();
@@ -93,8 +107,23 @@ export default function OpeningIndexControl({ file }: { file: string }) {
           {message}
         </Alert>
       )}
+      {!building && (
+        <Select
+          label={t("Databases.OpeningIndex.Capacity")}
+          size="xs"
+          allowDeselect={false}
+          value={String(capacity)}
+          data={capacities.map((value) => ({ value: String(value), label: formatNumber(value) }))}
+          onChange={(value) => value && setSelectedCapacity(Number(value))}
+        />
+      )}
+      {offersBuild && !paused && capacity > capacities[0] && (
+        <Text size="xs" c="dimmed">
+          {t("Databases.OpeningIndex.SpaceEstimate", { size: formatBytes(diskEstimate) })}
+        </Text>
+      )}
       <Group gap="xs">
-        {!active && phase !== "ready" && (
+        {offersBuild && (
           <Button
             size="xs"
             variant="default"

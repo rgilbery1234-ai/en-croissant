@@ -49,6 +49,18 @@ pub struct EngineProcess {
     start: Instant,
 }
 
+impl AppState {
+    pub(crate) fn is_analyzing(&self) -> bool {
+        !self.analysis_cancel_flags.is_empty()
+            || self.engine_processes.iter().any(|entry| {
+                entry
+                    .value()
+                    .try_lock()
+                    .map_or(true, |process| process.running)
+            })
+    }
+}
+
 impl EngineProcess {
     async fn new(path: PathBuf) -> Result<(Self, EngineReader), Error> {
         let mut base = BaseEngine::spawn(path).await?;

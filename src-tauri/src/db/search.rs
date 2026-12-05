@@ -36,7 +36,7 @@ use crate::{
 };
 
 use super::{
-    opening_index::{self, Outcome},
+    opening_index::{self, tasks::OpeningIndexTasks, Outcome},
     search_cache::{DiskSearchCache, SearchCache, SearchKey, SearchSummary},
     GameQuery,
 };
@@ -396,6 +396,7 @@ struct Requests {
 pub(crate) struct SearchState {
     gate: Arc<Semaphore>,
     background_gate: Arc<Semaphore>,
+    prefetch_gate: Semaphore,
     foreground: AtomicUsize,
     foreground_done: Notify,
     requests: Mutex<Requests>,
@@ -408,6 +409,7 @@ impl Default for SearchState {
         Self {
             gate: Arc::new(Semaphore::new(1)),
             background_gate: Arc::new(Semaphore::new(1)),
+            prefetch_gate: Semaphore::new(1),
             foreground: AtomicUsize::new(0),
             foreground_done: Notify::new(),
             requests: Mutex::default(),
@@ -584,12 +586,16 @@ fn open_index(
     Ok(IndexReader::open(file, stamp)?)
 }
 
-fn query_pool(background: bool) -> Result<&'static rayon::ThreadPool, Error> {
+fn query_pool(background: bool, speculative: bool) -> Result<&'static rayon::ThreadPool, Error> {
     static FOREGROUND: OnceLock<Result<rayon::ThreadPool, rayon::ThreadPoolBuildError>> =
         OnceLock::new();
     static BACKGROUND: OnceLock<Result<rayon::ThreadPool, rayon::ThreadPoolBuildError>> =
         OnceLock::new();
-    let (pool, limit) = if background {
+    static PREFETCH: OnceLock<Result<rayon::ThreadPool, rayon::ThreadPoolBuildError>> =
+        OnceLock::new();
+    let (pool, limit) = if speculative {
+        (&PREFETCH, 1)
+    } else if background {
         (&BACKGROUND, 2)
     } else {
         (&FOREGROUND, 4)
@@ -597,7 +603,14 @@ fn query_pool(background: bool) -> Result<&'static rayon::ThreadPool, Error> {
     pool.get_or_init(|| {
         let threads = std::thread::available_parallelism()
             .map_or(1, |cores| (cores.get() - 1).clamp(1, limit));
-        rayon::ThreadPoolBuilder::new().num_threads(threads).build()
+        let builder = rayon::ThreadPoolBuilder::new().num_threads(threads);
+        if speculative {
+            builder
+                .start_handler(|_| opening_index::tasks::lower_priority())
+                .build()
+        } else {
+            builder.build()
+        }
     })
     .as_ref()
     .map_err(|error| io::Error::other(error.to_string()).into())
@@ -675,6 +688,7 @@ impl Matches {
 #[derive(Clone, Default, Serialize)]
 struct SearchProfile {
     source: &'static str,
+    purpose: &'static str,
     lookup_ms: f64,
     queue_ms: f64,
     index_ms: f64,
@@ -698,6 +712,7 @@ fn scan_index(
     filter: &PositionFilter,
     query: &GameQuery,
     cancellation: &SearchCancellation,
+    preempt: Option<&AtomicUsize>,
     samples: bool,
     profile: &mut SearchProfile,
     mut yield_to_foreground: impl FnMut() -> Result<Option<Arc<SearchSummary>>, Error>,
@@ -734,6 +749,9 @@ fn scan_index(
                 .par_iter()
                 .try_fold(Matches::default, |mut matches, game| {
                     cancellation.check()?;
+                    if preempt.is_some_and(|active| active.load(Ordering::Relaxed) != 0) {
+                        return Err(Error::SearchStopped);
+                    }
                     let entry = SearchGameEntryRef::from(game);
                     if query.player1.is_none_or(|id| id == entry.white_id)
                         && query.player2.is_none_or(|id| id == entry.black_id)
@@ -823,7 +841,8 @@ fn indexed_outcome(query: &GameQuery) -> Option<Outcome> {
         outcome: None,
         position: _,
         wanted_result,
-    } = query else {
+    } = query
+    else {
         return None;
     };
     match wanted_result.as_deref() {
@@ -849,12 +868,23 @@ fn opening_summary(
         return None;
     }
     match opening_index::lookup(file, stamp, &exact.position, indexed_outcome(query)?) {
-        Ok(openings) => openings.map(|openings| SearchSummary { openings, ids: None }),
+        Ok(openings) => openings.map(|openings| SearchSummary {
+            openings,
+            ids: None,
+        }),
         Err(error) => {
             log::debug!("Opening index unavailable for this search: {error}");
             None
         }
     }
+}
+
+#[derive(Clone, Copy, Deserialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum LiveOpeningSearch {
+    Learn,
+    PrefetchCached,
+    Prefetch,
 }
 
 #[tauri::command]
@@ -867,6 +897,7 @@ pub async fn search_position(
     request_id: Option<String>,
     include_games: Option<bool>,
     background: Option<bool>,
+    opening: Option<LiveOpeningSearch>,
     state: tauri::State<'_, AppState>,
 ) -> Result<(Vec<PositionStats>, Vec<NormalizedGame>), Error> {
     let started = Instant::now();
@@ -878,10 +909,42 @@ pub async fn search_position(
     let samples = include_games.unwrap_or(true);
     let background = background.unwrap_or(false);
     tauri::async_runtime::spawn_blocking(move || {
-        let mut profile = SearchProfile::default();
         let state = app.state::<AppState>();
         let cancellation = &request.cancellation;
         cancellation.check()?;
+        let speculative = matches!(
+            opening,
+            Some(LiveOpeningSearch::Prefetch | LiveOpeningSearch::PrefetchCached)
+        );
+        let exact_opening = !samples
+            && matches!(filter.query, PositionQuery::Exact(_))
+            && matches!(indexed_outcome(&query), Some(Outcome::All));
+        let learn = opening == Some(LiveOpeningSearch::Learn) && exact_opening;
+        let _prefetch = if speculative {
+            if !exact_opening || state.database_search.has_foreground_search() {
+                return Err(Error::SearchStopped);
+            }
+            Some(
+                state
+                    .database_search
+                    .prefetch_gate
+                    .try_acquire()
+                    .map_err(|_| Error::SearchStopped)?,
+            )
+        } else {
+            None
+        };
+        let _foreground = (!background && !speculative).then(|| state.database_search.foreground());
+        let mut profile = SearchProfile {
+            purpose: match opening {
+                Some(LiveOpeningSearch::Learn) => "build",
+                Some(LiveOpeningSearch::PrefetchCached) => "prefetch-cached",
+                Some(LiveOpeningSearch::Prefetch) => "prefetch",
+                None if background => "background",
+                None => "foreground",
+            },
+            ..Default::default()
+        };
         let stamp = DatabaseStamp::read(&file)?;
         let (kind, fen) = filter.query.identity();
         let key = SearchKey::new(&file, stamp, kind, fen, &query);
@@ -897,33 +960,75 @@ pub async fn search_position(
         let summary = if let Some(summary) = cached {
             profile.source = "memory";
             Some(summary)
-        } else if let Some(summary) = opening_summary(&file, stamp, &query, &filter.query, samples) {
+        } else if let Some(summary) = opening_summary(&file, stamp, &query, &filter.query, samples)
+        {
             profile.source = "opening-index";
             Some(Arc::new(summary))
         } else {
-            let cached = state
-                .database_search
-                .disk_cache(&app)
-                .and_then(|cache| cache.lock().unwrap().get(&key, samples));
-            profile.source = if cached.is_some() { "disk" } else { "scan" };
-            cached.map(Arc::new)
+            state.database_search.disk_cache(&app).and_then(|cache| {
+                let cache = cache.lock().unwrap();
+                if !samples {
+                    if let Some(learned) = cache.learned(&key) {
+                        profile.source = "repertoire-index";
+                        return Some(Arc::new(learned));
+                    }
+                }
+                cache.get(&key, samples).map(|cached| {
+                    profile.source = "disk";
+                    Arc::new(cached)
+                })
+            })
         };
         profile.lookup_ms = elapsed_ms(started);
         let runtime = tokio::runtime::Handle::current();
-        // Cache hits for statistics can bypass the scan gate even while coverage is busy.
-        let _foreground = (!background && (summary.is_none() || samples))
-            .then(|| state.database_search.foreground());
         let mut permit = None;
         let summary = if let Some(summary) = summary {
             summary
         } else {
+            if opening == Some(LiveOpeningSearch::PrefetchCached) {
+                return Err(Error::SearchStopped);
+            }
+            profile.source = "scan";
             let queued = Instant::now();
-            let _background = if background {
+            let deadline = queued + Duration::from_millis(2200);
+            let speculation_allowed = || {
+                if speculative
+                    && (Instant::now() >= deadline
+                        || state.database_search.has_foreground_search()
+                        || state.is_analyzing()
+                        || app.state::<OpeningIndexTasks>().is_running())
+                {
+                    return Err(Error::SearchStopped);
+                }
+                Ok(())
+            };
+            speculation_allowed()?;
+            let _background = if speculative {
+                Some(
+                    state
+                        .database_search
+                        .background_gate
+                        .clone()
+                        .try_acquire_owned()
+                        .map_err(|_| Error::SearchStopped)?,
+                )
+            } else if background {
                 Some(runtime.block_on(request.acquire(&state.database_search.background_gate))?)
             } else {
                 None
             };
-            permit = Some(runtime.block_on(if_background_wait(&request, background))?);
+            permit = Some(if speculative {
+                // Never line up behind another scan and never create or repair a
+                // scan index for a guessed position.
+                state
+                    .database_search
+                    .gate
+                    .clone()
+                    .try_acquire_owned()
+                    .map_err(|_| Error::SearchStopped)?
+            } else {
+                runtime.block_on(if_background_wait(&request, background))?
+            });
             profile.queue_ms = elapsed_ms(queued);
             if let Some(cached) = from_memory() {
                 profile.source = "memory";
@@ -932,18 +1037,26 @@ pub async fn search_position(
                 let mut pauses = 0;
                 let mut run = |rebuild| {
                     let opened = Instant::now();
-                    let mut index = open_index(&file, stamp, &app, &tab_id, rebuild)?;
+                    let mut index = if speculative {
+                        speculation_allowed()?;
+                        IndexReader::open(&file, stamp)?
+                    } else {
+                        open_index(&file, stamp, &app, &tab_id, rebuild)?
+                    };
                     profile.index_ms += elapsed_ms(opened);
                     scan_index(
                         &mut index,
-                        query_pool(background)?,
+                        query_pool(background, speculative)?,
                         &filter,
                         &query,
                         cancellation,
+                        speculative.then_some(&state.database_search.foreground),
                         samples,
                         &mut profile,
                         || {
+                            speculation_allowed()?;
                             if background
+                                && !speculative
                                 && state.database_search.foreground.load(Ordering::SeqCst) != 0
                             {
                                 pauses += 1;
@@ -967,10 +1080,11 @@ pub async fn search_position(
                 };
                 let summary = match run(false) {
                     Err(Error::Io(error))
-                        if matches!(
-                            error.kind(),
-                            io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
-                        ) =>
+                        if !speculative
+                            && matches!(
+                                error.kind(),
+                                io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
+                            ) =>
                     {
                         cancellation.check()?;
                         run(true)?
@@ -984,12 +1098,22 @@ pub async fn search_position(
                     )
                     .into());
                 }
-                if let Some(cache) = state.database_search.disk_cache(&app) {
-                    cache.lock().unwrap().insert(&key, &summary);
+                cancellation.check()?;
+                speculation_allowed()?;
+                if !learn {
+                    if let Some(cache) = state.database_search.disk_cache(&app) {
+                        cache.lock().unwrap().insert(&key, &summary);
+                    }
                 }
                 summary
             }
         };
+        if learn && profile.source != "opening-index" && profile.source != "repertoire-index" {
+            cancellation.check()?;
+            if let Some(cache) = state.database_search.disk_cache(&app) {
+                cache.lock().unwrap().remember(&key, &summary);
+            }
+        }
         state
             .database_search
             .cache
@@ -1067,7 +1191,7 @@ pub async fn is_position_in_db(
             return Ok(!cached.openings.is_empty());
         }
         let mut index = open_index(&file, stamp, &app, "analysis-novelty", false)?;
-        let pool = query_pool(true)?;
+        let pool = query_pool(true, false)?;
         while !cancelled.load(Ordering::Relaxed) {
             let Some(batch) = index.next_batch()? else {
                 return Ok(false);

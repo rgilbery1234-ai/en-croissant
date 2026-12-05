@@ -15,7 +15,9 @@ use tauri::Manager;
 
 use crate::AppState;
 
-use super::{build, discard, status, IndexProgress, Phase, DEFAULT_DEPTH};
+use super::{
+    build, discard, status, IndexProgress, Phase, CAPACITIES, DEFAULT_CAPACITY, DEFAULT_DEPTH,
+};
 
 const RUN: u8 = 0;
 const PAUSE: u8 = 1;
@@ -23,6 +25,14 @@ const CANCEL: u8 = 2;
 
 #[derive(Default)]
 pub(crate) struct OpeningIndexTasks(Mutex<Tasks>);
+
+impl OpeningIndexTasks {
+    pub(crate) fn is_running(&self) -> bool {
+        self.0
+            .try_lock()
+            .map_or(true, |tasks| tasks.active.is_some())
+    }
+}
 
 #[derive(Default)]
 struct Tasks {
@@ -33,6 +43,7 @@ struct Tasks {
 struct Job {
     file: PathBuf,
     depth: u8,
+    capacity: u32,
     request: AtomicU8,
     progress: Mutex<Option<RunningProgress>>,
 }
@@ -60,6 +71,7 @@ pub(crate) enum OpeningIndexPhase {
 pub(crate) struct OpeningIndexStatus {
     phase: OpeningIndexPhase,
     depth: u8,
+    capacity: u32,
     processed: u32,
     total: u32,
     positions: u32,
@@ -70,10 +82,11 @@ pub(crate) struct OpeningIndexStatus {
 }
 
 impl OpeningIndexStatus {
-    fn empty(phase: OpeningIndexPhase, depth: u8) -> Self {
+    fn empty(phase: OpeningIndexPhase, depth: u8, capacity: u32) -> Self {
         Self {
             phase,
             depth,
+            capacity,
             processed: 0,
             total: 0,
             positions: 0,
@@ -94,6 +107,7 @@ impl OpeningIndexStatus {
                 Phase::Ready => OpeningIndexPhase::Ready,
             },
             depth: p.depth,
+            capacity: p.capacity,
             processed: p.processed,
             total: p.total,
             positions: p.positions,
@@ -137,7 +151,9 @@ impl Job {
                 }
                 value
             }
-            None => OpeningIndexStatus::empty(OpeningIndexPhase::Discovering, self.depth),
+            None => {
+                OpeningIndexStatus::empty(OpeningIndexPhase::Discovering, self.depth, self.capacity)
+            }
         };
         if self.request.load(Ordering::Relaxed) != RUN {
             value.phase = OpeningIndexPhase::Stopping;
@@ -161,7 +177,11 @@ pub(crate) async fn opening_index_status(
                 return Ok(job.snapshot());
             }
             if let Some((_, message)) = tasks.failure.as_ref().filter(|(path, _)| *path == file) {
-                let mut value = OpeningIndexStatus::empty(OpeningIndexPhase::Failed, DEFAULT_DEPTH);
+                let mut value = OpeningIndexStatus::empty(
+                    OpeningIndexPhase::Failed,
+                    DEFAULT_DEPTH,
+                    DEFAULT_CAPACITY,
+                );
                 value.error = Some(message.clone());
                 return Ok(value);
             }
@@ -171,9 +191,14 @@ pub(crate) async fn opening_index_status(
             Ok(None) => Ok(OpeningIndexStatus::empty(
                 OpeningIndexPhase::Missing,
                 DEFAULT_DEPTH,
+                DEFAULT_CAPACITY,
             )),
             Err(error) => {
-                let mut value = OpeningIndexStatus::empty(OpeningIndexPhase::Failed, DEFAULT_DEPTH);
+                let mut value = OpeningIndexStatus::empty(
+                    OpeningIndexPhase::Failed,
+                    DEFAULT_DEPTH,
+                    DEFAULT_CAPACITY,
+                );
                 value.error = Some(error.to_string());
                 Ok(value)
             }
@@ -188,10 +213,15 @@ pub(crate) async fn opening_index_status(
 pub(crate) async fn start_opening_index(
     file: PathBuf,
     depth: Option<u8>,
+    capacity: Option<u32>,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
     let file = fs::canonicalize(file).map_err(|e| e.to_string())?;
     let depth = depth.unwrap_or(DEFAULT_DEPTH);
+    let capacity = capacity.unwrap_or(DEFAULT_CAPACITY);
+    if !CAPACITIES.contains(&capacity) {
+        return Err("Unsupported opening index capacity.".into());
+    }
     let task_state = app.state::<OpeningIndexTasks>();
     let mut tasks = task_state.0.lock().unwrap();
     if tasks.active.is_some() {
@@ -200,6 +230,7 @@ pub(crate) async fn start_opening_index(
     let job = Arc::new(Job {
         file,
         depth,
+        capacity,
         request: AtomicU8::new(RUN),
         progress: Mutex::new(None),
     });
@@ -211,9 +242,9 @@ pub(crate) async fn start_opening_index(
         .spawn(move || {
             lower_priority();
             let state = worker_app.state::<AppState>();
-            let result = build(&job.file, depth, |progress| {
+            let result = build(&job.file, depth, capacity, |progress| {
                 job.report(progress);
-                while state.database_search.has_foreground_search()
+                while (state.database_search.has_foreground_search() || state.is_analyzing())
                     && job.request.load(Ordering::Relaxed) == RUN
                 {
                     thread::sleep(Duration::from_millis(16));
@@ -279,7 +310,7 @@ pub(crate) async fn stop_opening_index(
 }
 
 #[cfg(windows)]
-fn lower_priority() {
+pub(crate) fn lower_priority() {
     use windows_sys::Win32::System::Threading::{
         GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
     };
@@ -293,4 +324,4 @@ fn lower_priority() {
 }
 
 #[cfg(not(windows))]
-fn lower_priority() {}
+pub(crate) fn lower_priority() {}

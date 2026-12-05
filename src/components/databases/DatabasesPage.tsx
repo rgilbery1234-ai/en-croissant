@@ -338,7 +338,11 @@ export default function DatabasesPage() {
                       setDatabases={mutate}
                     />
 
-                    <OpeningIndexControl key={selectedDatabase.file} file={selectedDatabase.file} />
+                    <OpeningIndexControl
+                      key={selectedDatabase.file}
+                      file={selectedDatabase.file}
+                      gameCount={selectedDatabase.game_count}
+                    />
 
                     <Divider variant="dashed" label={t("Common.Data")} />
                     <Group grow>

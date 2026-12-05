@@ -1,3 +1,4 @@
+mod expanded;
 mod position;
 mod store;
 pub(crate) mod tasks;
@@ -21,7 +22,8 @@ use position::{GameEnd, PositionKey};
 use store::{sqlite, Checkpoint};
 
 pub(super) const DEFAULT_DEPTH: u8 = 60;
-pub(super) const MAX_POSITIONS: usize = 1_000_000;
+pub(super) const DEFAULT_CAPACITY: u32 = 1_000_000;
+pub(super) const CAPACITIES: [u32; 4] = [DEFAULT_CAPACITY, 5_000_000, 10_000_000, 20_000_000];
 const SAMPLE_GAMES: u32 = 64_000;
 const READ_GAMES: u32 = 512;
 const CHECKPOINT_GAMES: u32 = 16_384;
@@ -41,6 +43,7 @@ pub(super) enum Phase {
 pub(super) struct IndexProgress {
     pub phase: Phase,
     pub depth: u8,
+    pub capacity: u32,
     pub processed: u32,
     pub total: u32,
     pub positions: u32,
@@ -53,11 +56,18 @@ fn stamp_token(stamp: DatabaseStamp) -> String {
 
 pub(super) fn status(file: &Path) -> io::Result<Option<IndexProgress>> {
     let stamp = stamp_token(DatabaseStamp::read(file)?);
-    if let Some((db, status)) = store::ready(file, &stamp)? {
-        store::validate_ready(&db, status.positions)?;
+    if let Some(partial) = store::partial(file, &stamp)? {
+        return Ok(Some(partial));
+    }
+    if let Some((db, mut status)) = store::ready(file, &stamp)? {
+        status.capacity = store::ready_capacity(&db)?;
+        // Large immutable sidecars validate on publication and on each lookup.
+        if status.capacity == DEFAULT_CAPACITY {
+            store::validate_ready(&db, status.positions)?;
+        }
         return Ok(Some(status));
     }
-    store::partial(file, &stamp)
+    Ok(None)
 }
 
 #[derive(Clone, Copy)]
@@ -174,23 +184,21 @@ struct Sample {
     ply: usize,
 }
 
-// Pick one game in each ID-ordered stratum across the database. Mixing the
-// stratum offsets avoids aligning the sample to periodic import ordering.
-fn sample_offset(stratum: u32, stride: u32) -> u32 {
-    let mut hash = u64::from(stratum).wrapping_add(0x9e3779b97f4a7c15);
-    hash = (hash ^ (hash >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
-    hash = (hash ^ (hash >> 27)).wrapping_mul(0x94d049bb133111eb);
-    ((hash ^ (hash >> 31)) % u64::from(stride)) as u32
+fn mix(mut value: u64) -> u64 {
+    value = value.wrapping_add(0x9e3779b97f4a7c15);
+    value = (value ^ (value >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+    value = (value ^ (value >> 27)).wrapping_mul(0x94d049bb133111eb);
+    value ^ (value >> 31)
 }
 
-fn discover(
+// Pick one game in each ID-ordered stratum. A stride of one visits every game.
+fn read_discovery_games(
     db: &Connection,
-    depth: u8,
     total: u32,
-    mut progress: impl FnMut(u32, u32) -> io::Result<()>,
-) -> io::Result<Vec<PositionKey>> {
-    let mut candidates = HashMap::<PositionKey, Sample>::new();
-    let stride = total.div_ceil(SAMPLE_GAMES).max(1);
+    stride: u32,
+    mut visit: impl FnMut(i64, Game<'_>) -> io::Result<()>,
+    mut progress: impl FnMut(u32) -> io::Result<()>,
+) -> io::Result<()> {
     let mut id = i64::MIN;
     let mut processed = 0;
     let mut games = query(db)?;
@@ -199,30 +207,15 @@ fn discover(
         let start = processed;
         while let Some(row) = rows.next().map_err(sqlite)? {
             id = i64::from(row.get::<_, i32>(0).map_err(sqlite)?);
-            if processed % stride == sample_offset(processed / stride, stride) {
-                let game = Game::from_row(row)?;
-                position::replay(game.fen, game.moves, |ply, position, _, bounds| {
-                    if ply > usize::from(depth) {
-                        return false;
-                    }
-                    if bounds.accepts(position, game.end) {
-                        let sample = candidates.entry(position::key(position)).or_insert(Sample {
-                            last_game: i64::MIN,
-                            games: 0,
-                            ply,
-                        });
-                        sample.ply = sample.ply.min(ply);
-                        if sample.last_game != id {
-                            sample.last_game = id;
-                            sample.games += 1;
-                        }
-                    }
-                    ply < usize::from(depth)
-                });
+            if stride == 1
+                || u64::from(processed % stride)
+                    == mix(u64::from(processed / stride)) % u64::from(stride)
+            {
+                visit(id, Game::from_row(row)?)?;
             }
             processed += 1;
         }
-        progress(processed, candidates.len() as u32)?;
+        progress(processed)?;
         if processed == start {
             break;
         }
@@ -232,16 +225,55 @@ fn discover(
             "The reference database changed during opening index discovery.",
         ));
     }
+    Ok(())
+}
 
+fn observe_game(candidates: &mut HashMap<PositionKey, Sample>, id: i64, game: Game<'_>, depth: u8) {
+    position::replay(game.fen, game.moves, |ply, position, _, bounds| {
+        if bounds.accepts(position, game.end) {
+            let sample = candidates.entry(position::key(position)).or_insert(Sample {
+                last_game: i64::MIN,
+                games: 0,
+                ply,
+            });
+            sample.ply = sample.ply.min(ply);
+            if sample.last_game != id {
+                sample.last_game = id;
+                sample.games += 1;
+            }
+        }
+        ply < usize::from(depth)
+    });
+}
+
+fn discover_sample(
+    db: &Connection,
+    depth: u8,
+    total: u32,
+    mut progress: impl FnMut(u32, u32, u64) -> io::Result<()>,
+) -> io::Result<Vec<PositionKey>> {
+    let candidates = std::cell::RefCell::new(HashMap::<PositionKey, Sample>::new());
+    read_discovery_games(
+        db,
+        total,
+        total.div_ceil(SAMPLE_GAMES).max(1),
+        |id, game| {
+            observe_game(&mut candidates.borrow_mut(), id, game, depth);
+            Ok(())
+        },
+        |processed| progress(processed, candidates.borrow().len() as u32, 0),
+    )?;
+    let candidates = candidates.into_inner();
+    let capacity = DEFAULT_CAPACITY as usize;
     let mut ranked: Vec<_> = candidates.into_iter().collect();
-    if ranked.len() > MAX_POSITIONS {
-        ranked.select_nth_unstable_by(MAX_POSITIONS, |(ka, a), (kb, b)| {
+    if ranked.len() > capacity {
+        ranked.select_nth_unstable_by(capacity, |(ka, a), (kb, b)| {
             b.games
                 .cmp(&a.games)
                 .then_with(|| a.ply.cmp(&b.ply))
                 .then_with(|| ka.cmp(kb))
         });
-        ranked.truncate(MAX_POSITIONS);
+        ranked.truncate(capacity);
     }
     let mut keys: Vec<_> = ranked.into_iter().map(|(key, _)| key).collect();
     keys.sort_unstable();
@@ -256,13 +288,12 @@ fn count(
     mut progress: impl FnMut(u32) -> io::Result<()>,
     verify_source: impl Fn() -> io::Result<()>,
 ) -> io::Result<()> {
-    let slots: HashMap<_, _> = keys
-        .iter()
-        .copied()
-        .enumerate()
-        .map(|(id, key)| (key, id as u32))
-        .collect();
-    let mut last_game = vec![i64::MIN; slots.len()];
+    let slots = expanded::KeySlots::new(keys, || progress(saved.processed))?;
+    let mut last_game = Vec::new();
+    last_game
+        .try_reserve_exact(keys.len())
+        .map_err(io::Error::other)?;
+    last_game.resize(keys.len(), 0);
     let mut deltas = HashMap::<(u32, u16), Counts>::new();
     let mut games = query(db)?;
     let mut since_checkpoint = 0;
@@ -274,11 +305,12 @@ fn count(
         while let Some(row) = rows.next().map_err(sqlite)? {
             let game_id = i64::from(row.get::<_, i32>(0).map_err(sqlite)?);
             let game = Game::from_row(row)?;
+            let ordinal = saved.processed + 1;
             position::replay(game.fen, game.moves, |_, position, next, bounds| {
-                if let Some(&slot) = slots.get(&position::key(position)) {
+                if let Some(slot) = slots.get(&position::key(position)) {
                     let last = &mut last_game[slot as usize];
-                    if *last != game_id && bounds.accepts(position, game.end) {
-                        *last = game_id;
+                    if *last != ordinal && bounds.accepts(position, game.end) {
+                        *last = ordinal;
                         deltas.entry((slot, position::pack(next))).or_default()[game.outcome] += 1;
                     }
                 }
@@ -345,19 +377,25 @@ pub(super) fn discard(file: &Path) -> io::Result<()> {
 pub(super) fn build(
     file: &Path,
     depth: u8,
+    capacity: u32,
     mut progress: impl FnMut(IndexProgress) -> io::Result<()>,
 ) -> io::Result<IndexProgress> {
-    if ![20, 30, 40, 60].contains(&depth) {
+    if ![20, 30, 40, 60].contains(&depth) || !CAPACITIES.contains(&capacity) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Unsupported opening indexing depth.",
+            "Unsupported opening index depth or capacity.",
         ));
     }
     let _lock = file_lock(file)?;
     let stamp = DatabaseStamp::read(file)?;
     let token = stamp_token(stamp);
-    if let Ok(Some((db, status))) = store::ready(file, &token) {
-        if status.depth == depth && store::validate_ready(&db, status.positions).is_ok() {
+    if let Ok(Some((db, mut status))) = store::ready(file, &token) {
+        status.capacity = store::ready_capacity(&db)?;
+        if status.depth == depth
+            && status.capacity == capacity
+            && (capacity != DEFAULT_CAPACITY
+                || store::validate_ready(&db, status.positions).is_ok())
+        {
             return Ok(status);
         }
     }
@@ -375,34 +413,50 @@ pub(super) fn build(
     };
 
     let work_file = store::work_path(file);
-    let candidates =
-        (u64::from(total.min(SAMPLE_GAMES)) * (u64::from(depth) + 1)).min(MAX_POSITIONS as u64);
-    store::check_space(file, store::reserve() + candidates * 384)?;
-    let mut work = store::work(&work_file, &token, depth, total)?;
-    let mut saved = store::checkpoint(&work, &token, depth)?
+    let discovery_games = if capacity == DEFAULT_CAPACITY {
+        total.min(SAMPLE_GAMES)
+    } else {
+        total
+    };
+    let candidates = (u64::from(discovery_games) * (u64::from(depth) + 1)).min(u64::from(capacity));
+    let mut work = store::work(&work_file, &token, depth, capacity, total)?;
+    let mut saved = store::checkpoint(&work, &token, depth, capacity)?
         .filter(|saved| saved.total == total && saved.processed <= total)
         .ok_or_else(|| io::Error::other("Invalid opening index checkpoint."))?;
-    let mut keys = store::load_keys(&work)?;
+    let existing = fs::metadata(&work_file).map_or(0, |meta| meta.len());
+    store::check_space(
+        file,
+        store::reserve() + (candidates * 384).saturating_sub(existing),
+    )?;
+    let mut keys = store::load_keys(&work, capacity)?;
     if keys.is_empty() && saved.processed == 0 {
-        let report = |processed, positions| IndexProgress {
+        let report = |processed, positions, bytes| IndexProgress {
             phase: Phase::Discovering,
             depth,
+            capacity,
             processed,
             total,
             positions,
-            bytes: 0,
+            bytes,
         };
-        progress(report(0, 0))?;
-        keys = discover(&source, depth, total, |processed, positions| {
-            progress(report(processed, positions))
-        })?;
+        progress(report(0, 0, 0))?;
+        let mut report_discovery =
+            |processed, positions, bytes| progress(report(processed, positions, bytes));
+        keys = if capacity == DEFAULT_CAPACITY {
+            discover_sample(&source, depth, total, &mut report_discovery)?
+        } else {
+            expanded::discover(&source, file, depth, total, capacity, &mut report_discovery)?
+        };
         verify_source()?;
-        store::write_keys(&mut work, &keys)?;
+        store::write_keys(&mut work, &keys, |written| {
+            progress(report(total, written, 0))
+        })?;
     }
     let positions = keys.len() as u32;
     let report = |phase, processed| IndexProgress {
         phase,
         depth,
+        capacity,
         processed,
         total,
         positions,

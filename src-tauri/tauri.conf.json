@@ -51,7 +51,7 @@
     "devUrl": "http://localhost:1420"
   },
   "productName": "Chessora",
-  "version": "0.16.0",
+  "version": "0.16.1",
   "mainBinaryName": "chessora",
   "identifier": "io.github.rgilbery1234.chessora",
   "plugins": {

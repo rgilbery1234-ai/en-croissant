@@ -37,6 +37,7 @@ import { useStore } from "zustand";
 import { TreeStateContext } from "@/components/common/TreeStateContext";
 import { coverageMinGamesAtom, currentTabAtom, referenceDbAtom } from "@/state/atoms";
 import { useLocalPositionSearch } from "@/hooks/useLocalPositionSearch";
+import { useOpeningPrefetch } from "@/hooks/useOpeningPrefetch";
 import DatabaseLoader from "../database/DatabaseLoader";
 import type { LocalOptions } from "../database/DatabasePanel";
 import { roundKeepSum } from "@/utils/format";
@@ -96,11 +97,13 @@ function RepertoireInfo() {
         : null,
     [currentNode.fen, referenceDb],
   );
-  const positionSearch = useLocalPositionSearch(options, positionTab, false);
+  const positionSearch = useLocalPositionSearch(options, positionTab, false, "learn");
   const rawOpenings = useMemo(
     () => positionSearch.data?.[0].filter((opening) => opening.move !== "*") ?? [],
     [positionSearch.data],
   );
+
+  useOpeningPrefetch(options, rawOpenings, `${searchId}:build-prefetch`);
 
   const [coverageMap, setCoverageMap] = useState<Map<string, number>>(new Map());
   const [gamesMap, setGamesMap] = useState<Map<string, number>>(new Map());

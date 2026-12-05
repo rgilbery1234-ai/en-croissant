@@ -3,7 +3,10 @@ use std::path::Path;
 use rusqlite::{params, Connection};
 use shakmaty::{fen::Fen, san::San, CastlingMode, Chess, Position};
 
-use super::{build, lookup, position, status, store, Outcome, Phase, CHECKPOINT_GAMES, READ_GAMES};
+use super::{
+    build, lookup, position, status, store, Outcome, Phase, CHECKPOINT_GAMES, DEFAULT_CAPACITY,
+    READ_GAMES,
+};
 use crate::db::{
     encoding::{encode_comment, encode_move, VARIATION_END_MARKER, VARIATION_START_MARKER},
     get_material_count, get_pawn_home,
@@ -76,7 +79,7 @@ fn counts_first_matches_across_depths_and_preserves_terminal_games_and_filters()
     drop(db);
 
     for depth in [20, 30, 40, 60] {
-        build(&file, depth, |_| Ok(())).unwrap();
+        build(&file, depth, DEFAULT_CAPACITY, |_| Ok(())).unwrap();
         let expected = vec![
             ("*".into(), 0, 2, 0),
             ("c5".into(), 0, 0, 1),
@@ -129,6 +132,38 @@ fn normalized_key_and_packed_moves_respect_legal_state() {
 }
 
 #[test]
+fn expanded_tiers_preserve_ready_counts_until_the_replacement_is_verified() {
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("games.db3");
+    let db = new_db(&file);
+    add_game(&db, None, "e4 e5 Nf3 Nc6", "1-0");
+    add_game(&db, None, "d4 d5 c4 e6", "0-1");
+    add_game(&db, None, "e4 c5 Nf3 d6", "1/2-1/2");
+    drop(db);
+
+    let initial = build(&file, 60, DEFAULT_CAPACITY, |_| Ok(())).unwrap();
+    let expected = counts(&file, &Chess::default(), Outcome::All);
+    let before = std::fs::read(store::ready_path(&file)).unwrap();
+    let stopped = build(&file, 60, 5_000_000, |p| {
+        if p.phase == Phase::Counting {
+            return Err(std::io::ErrorKind::Interrupted.into());
+        }
+        Ok(())
+    });
+    assert_eq!(stopped.unwrap_err().kind(), std::io::ErrorKind::Interrupted);
+    assert_eq!(status(&file).unwrap().unwrap().capacity, 5_000_000);
+    assert_eq!(std::fs::read(store::ready_path(&file)).unwrap(), before);
+    assert_eq!(counts(&file, &Chess::default(), Outcome::All), expected);
+    for capacity in [5_000_000, 10_000_000, 20_000_000] {
+        let ready = build(&file, 60, capacity, |_| Ok(())).unwrap();
+        assert_eq!(ready.capacity, capacity);
+        assert_eq!(ready.positions, initial.positions);
+        assert_eq!(status(&file).unwrap().unwrap().capacity, capacity);
+        assert_eq!(counts(&file, &Chess::default(), Outcome::All), expected);
+    }
+}
+
+#[test]
 fn checkpoint_survives_pause_and_ignores_stale_or_corrupt_data() {
     let directory = tempfile::tempdir().unwrap();
     let file = directory.path().join("games.db3");
@@ -143,7 +178,7 @@ fn checkpoint_survives_pause_and_ignores_stale_or_corrupt_data() {
     transaction.commit().unwrap();
     drop(db);
 
-    let interrupted = build(&file, 20, |p| {
+    let interrupted = build(&file, 20, DEFAULT_CAPACITY, |p| {
         if p.phase == Phase::Counting && p.processed > CHECKPOINT_GAMES {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::Interrupted,
@@ -158,7 +193,7 @@ fn checkpoint_survives_pause_and_ignores_stale_or_corrupt_data() {
     assert_eq!(checkpoint.phase, Phase::Paused);
     assert_eq!(checkpoint.processed, CHECKPOINT_GAMES);
     assert!(counts(&file, &Chess::default(), Outcome::All).is_none());
-    build(&file, 20, |_| Ok(())).unwrap();
+    build(&file, 20, DEFAULT_CAPACITY, |_| Ok(())).unwrap();
     assert_eq!(
         counts(&file, &Chess::default(), Outcome::All).unwrap()[0].1,
         (CHECKPOINT_GAMES + READ_GAMES + 1) as i32
@@ -178,7 +213,7 @@ fn checkpoint_survives_pause_and_ignores_stale_or_corrupt_data() {
     )
     .is_err());
     assert!(status(&file).is_err());
-    build(&file, 20, |_| Ok(())).unwrap();
+    build(&file, 20, DEFAULT_CAPACITY, |_| Ok(())).unwrap();
     assert_eq!(status(&file).unwrap().unwrap().phase, Phase::Ready);
     let db = Connection::open(&file).unwrap();
     add_game(&db, None, "e4", "1-0");

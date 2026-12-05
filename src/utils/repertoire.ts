@@ -48,7 +48,7 @@ export async function computeTreeCoverage(
                 result: "any",
             },
             search?.tab ?? "coverage-calc",
-            { signal: search?.signal, includeGames: false, background: true },
+            { signal: search?.signal, includeGames: false, background: true, opening: "learn" },
         );
 
         const moves = [];

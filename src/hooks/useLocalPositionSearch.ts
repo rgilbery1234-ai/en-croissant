@@ -1,3 +1,4 @@
+import type { LiveOpeningSearch } from "@/bindings";
 import { useEffect, useState } from "react";
 import type { LocalOptions } from "@/components/panels/database/DatabasePanel";
 import { searchPosition } from "@/utils/db";
@@ -6,6 +7,7 @@ export function useLocalPositionSearch(
     options: LocalOptions | null,
     tab: string,
     includeGames: boolean,
+    opening: LiveOpeningSearch | null = null,
 ) {
     const [attempt, setAttempt] = useState(0);
     const [delayed, setDelayed] = useState<LocalOptions | null>(null);
@@ -25,7 +27,7 @@ export function useLocalPositionSearch(
         const controller = new AbortController();
         const spinner = setTimeout(() => setDelayed(options), 100);
         const start = setTimeout(() => {
-            searchPosition(options, tab, { signal: controller.signal, includeGames }).then(
+            searchPosition(options, tab, { signal: controller.signal, includeGames, opening }).then(
                 (data) => {
                     if (!controller.signal.aborted)
                         setState({ options, attempt, includeGames, data });
@@ -47,7 +49,7 @@ export function useLocalPositionSearch(
             clearTimeout(spinner);
             controller.abort();
         };
-    }, [attempt, includeGames, options, tab]);
+    }, [attempt, includeGames, opening, options, tab]);
 
     const current =
         state?.options === options &&

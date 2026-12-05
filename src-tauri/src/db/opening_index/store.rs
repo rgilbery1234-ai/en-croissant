@@ -9,7 +9,7 @@ use tempfile::NamedTempFile;
 
 use super::{
     position::{PositionKey, KEY_SIZE},
-    Counts, IndexProgress, Phase,
+    Counts, IndexProgress, Phase, CAPACITIES, DEFAULT_CAPACITY,
 };
 
 const APPLICATION_ID: i32 = i32::from_be_bytes(*b"CHOP");
@@ -136,6 +136,7 @@ pub(super) fn ready(source: &Path, stamp: &str) -> io::Result<Option<(Connection
             IndexProgress {
                 phase: Phase::Ready,
                 depth,
+                capacity: DEFAULT_CAPACITY,
                 processed: total,
                 total,
                 positions,
@@ -143,6 +144,28 @@ pub(super) fn ready(source: &Path, stamp: &str) -> io::Result<Option<(Connection
             },
         )
     }))
+}
+
+fn has_capacity(db: &Connection, table: &str) -> io::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?) WHERE name='capacity')",
+        [table],
+        |row| row.get(0),
+    )
+    .map_err(sqlite)
+}
+
+pub(super) fn ready_capacity(db: &Connection) -> io::Result<u32> {
+    if !has_capacity(db, "completed")? {
+        return Ok(DEFAULT_CAPACITY);
+    }
+    let value = db
+        .query_row("SELECT capacity FROM completed", [], |row| row.get(0))
+        .map_err(sqlite)?;
+    if !CAPACITIES.contains(&value) {
+        return Err(invalid("Opening index capacity is invalid."));
+    }
+    Ok(value)
 }
 
 pub(super) fn read_counts(
@@ -245,19 +268,31 @@ pub(super) struct Checkpoint {
     pub total: u32,
     pub last_id: i64,
     pub depth: u8,
+    pub capacity: u32,
 }
 
-pub(super) fn work(file: &Path, stamp: &str, depth: u8, total: u32) -> io::Result<Connection> {
+pub(super) fn work(
+    file: &Path,
+    stamp: &str,
+    depth: u8,
+    capacity: u32,
+    total: u32,
+) -> io::Result<Connection> {
     if let Ok(path) = fs::symlink_metadata(file) {
         if !path.is_file() || path.file_type().is_symlink() {
             return Err(invalid("Opening index checkpoint must be a regular file."));
         }
         let db = open_sidecar(file, false)?;
         identify(&db)?;
-        if checkpoint(&db, stamp, depth).is_ok_and(|saved| saved.is_some())
-            && check_structure(&db, "The opening index checkpoint is damaged.").is_ok()
-        {
-            return Ok(db);
+        if check_structure(&db, "The opening index checkpoint is damaged.").is_ok() {
+            if !has_capacity(&db, "checkpoint")? {
+                db.execute(&format!(
+                    "ALTER TABLE checkpoint ADD COLUMN capacity INTEGER NOT NULL DEFAULT {DEFAULT_CAPACITY}"
+                ), []).map_err(sqlite)?;
+            }
+            if checkpoint(&db, stamp, depth, capacity).is_ok_and(|saved| saved.is_some()) {
+                return Ok(db);
+            }
         }
         drop(db);
     }
@@ -270,7 +305,7 @@ pub(super) fn work(file: &Path, stamp: &str, depth: u8, total: u32) -> io::Resul
     tx.execute_batch(
         "CREATE TABLE checkpoint (
             stamp TEXT NOT NULL, depth INTEGER NOT NULL, total INTEGER NOT NULL,
-            processed INTEGER NOT NULL, last_id INTEGER NOT NULL
+            processed INTEGER NOT NULL, last_id INTEGER NOT NULL, capacity INTEGER NOT NULL
         );
         CREATE TABLE positions (id INTEGER PRIMARY KEY, position BLOB NOT NULL);
         CREATE TABLE counts (
@@ -281,8 +316,8 @@ pub(super) fn work(file: &Path, stamp: &str, depth: u8, total: u32) -> io::Resul
     )
     .map_err(sqlite)?;
     tx.execute(
-        "INSERT INTO checkpoint VALUES(?, ?, ?, 0, ?)",
-        params![stamp, depth, total, i64::MIN],
+        "INSERT INTO checkpoint VALUES(?, ?, ?, 0, ?, ?)",
+        params![stamp, depth, total, i64::MIN, capacity],
     )
     .map_err(sqlite)?;
     tx.commit().map_err(sqlite)?;
@@ -295,16 +330,18 @@ pub(super) fn checkpoint(
     db: &Connection,
     stamp: &str,
     depth: u8,
+    capacity: u32,
 ) -> io::Result<Option<Checkpoint>> {
     db.query_row(
-        "SELECT processed, total, last_id, depth FROM checkpoint WHERE stamp=? AND depth=?",
-        params![stamp, depth],
+        "SELECT processed, total, last_id, depth, capacity FROM checkpoint WHERE stamp=? AND depth=? AND capacity=?",
+        params![stamp, depth, capacity],
         |row| {
             Ok(Checkpoint {
                 processed: row.get(0)?,
                 total: row.get(1)?,
                 last_id: row.get(2)?,
                 depth: row.get(3)?,
+                capacity: row.get(4)?,
             })
         },
     )
@@ -323,26 +360,50 @@ pub(super) fn partial(source: &Path, stamp: &str) -> io::Result<Option<IndexProg
     // database read-write allows SQLite to recover it before reading the checkpoint.
     let db = open_sidecar(&file, false)?;
     identify(&db)?;
+    let capacity = if has_capacity(&db, "checkpoint")? {
+        "capacity".into()
+    } else {
+        DEFAULT_CAPACITY.to_string()
+    };
     db.query_row(
-        "SELECT processed, total, depth, (SELECT COALESCE(MAX(id)+1,0) FROM positions) FROM checkpoint WHERE stamp=?",
+        &format!(
+            "SELECT processed, total, depth,
+            (SELECT COALESCE(MAX(id)+1,0) FROM positions), {capacity}
+            FROM checkpoint WHERE stamp=?"
+        ),
         [stamp],
-        |row| Ok(IndexProgress {
-            phase: Phase::Paused,
-            processed: row.get(0)?,
-            total: row.get(1)?,
-            depth: row.get(2)?,
-            positions: row.get(3)?,
-            bytes: meta.len(),
-        }),
-    ).optional().map_err(sqlite)
+        |row| {
+            Ok(IndexProgress {
+                phase: Phase::Paused,
+                processed: row.get(0)?,
+                total: row.get(1)?,
+                depth: row.get(2)?,
+                positions: row.get(3)?,
+                capacity: row.get(4)?,
+                bytes: meta.len(),
+            })
+        },
+    )
+    .optional()
+    .map_err(sqlite)
 }
 
-pub(super) fn load_keys(db: &Connection) -> io::Result<Vec<PositionKey>> {
+pub(super) fn load_keys(db: &Connection, capacity: u32) -> io::Result<Vec<PositionKey>> {
+    let count: u32 = db
+        .query_row("SELECT COALESCE(MAX(id)+1,0) FROM positions", [], |row| {
+            row.get(0)
+        })
+        .map_err(sqlite)?;
+    if count > capacity {
+        return Err(invalid("Opening index candidate IDs are invalid."));
+    }
+    let mut keys = Vec::new();
+    keys.try_reserve_exact(count as usize)
+        .map_err(io::Error::other)?;
     let mut stmt = db
         .prepare("SELECT id, position FROM positions ORDER BY id")
         .map_err(sqlite)?;
     let mut rows = stmt.query([]).map_err(sqlite)?;
-    let mut keys = Vec::new();
     while let Some(row) = rows.next().map_err(sqlite)? {
         let id: usize = row.get(0).map_err(sqlite)?;
         let bytes = row
@@ -350,7 +411,7 @@ pub(super) fn load_keys(db: &Connection) -> io::Result<Vec<PositionKey>> {
             .map_err(sqlite)?
             .as_blob()
             .map_err(io::Error::other)?;
-        if id != keys.len() || id >= super::MAX_POSITIONS {
+        if id != keys.len() || id >= count as usize {
             return Err(invalid("Opening index candidate IDs are invalid."));
         }
         keys.push(
@@ -362,7 +423,11 @@ pub(super) fn load_keys(db: &Connection) -> io::Result<Vec<PositionKey>> {
     Ok(keys)
 }
 
-pub(super) fn write_keys(db: &mut Connection, keys: &[PositionKey]) -> io::Result<()> {
+pub(super) fn write_keys(
+    db: &mut Connection,
+    keys: &[PositionKey],
+    mut progress: impl FnMut(u32) -> io::Result<()>,
+) -> io::Result<()> {
     let tx = db.transaction().map_err(sqlite)?;
     {
         let mut insert = tx
@@ -372,6 +437,9 @@ pub(super) fn write_keys(db: &mut Connection, keys: &[PositionKey]) -> io::Resul
             insert
                 .execute(params![id, key.as_slice()])
                 .map_err(sqlite)?;
+            if (id + 1).is_multiple_of(8192) {
+                progress((id + 1) as u32)?;
+            }
         }
     }
     tx.commit().map_err(sqlite)
@@ -461,12 +529,14 @@ pub(super) fn publish(
 
     tx.execute_batch(
         "CREATE TABLE completed (
-           stamp TEXT NOT NULL, depth INTEGER NOT NULL, total INTEGER NOT NULL, positions INTEGER NOT NULL
+           stamp TEXT NOT NULL, depth INTEGER NOT NULL, total INTEGER NOT NULL,
+           positions INTEGER NOT NULL, capacity INTEGER NOT NULL
         );",
-    ).map_err(sqlite)?;
+    )
+    .map_err(sqlite)?;
     tx.execute(
-        "INSERT INTO completed VALUES(?, ?, ?, ?)",
-        params![stamp, saved.depth, saved.total, positions],
+        "INSERT INTO completed VALUES(?, ?, ?, ?, ?)",
+        params![stamp, saved.depth, saved.total, positions, saved.capacity],
     )
     .map_err(sqlite)?;
     tx.commit().map_err(sqlite)?;
@@ -483,6 +553,7 @@ pub(super) fn publish(
     Ok(IndexProgress {
         phase: Phase::Ready,
         depth: saved.depth,
+        capacity: saved.capacity,
         total: saved.total,
         processed: saved.total,
         positions,

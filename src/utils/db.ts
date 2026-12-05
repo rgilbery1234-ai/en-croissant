@@ -1,3 +1,4 @@
+import type { LiveOpeningSearch } from "@/bindings";
 import { resolve } from "@tauri-apps/api/path";
 import { readDir } from "@tauri-apps/plugin-fs";
 import { fetch } from "@tauri-apps/plugin-http";
@@ -172,7 +173,13 @@ export async function searchPosition(
         signal,
         includeGames = true,
         background = false,
-    }: { signal?: AbortSignal; includeGames?: boolean; background?: boolean } = {},
+        opening = null,
+    }: {
+        signal?: AbortSignal;
+        includeGames?: boolean;
+        background?: boolean;
+        opening?: LiveOpeningSearch | null;
+    } = {},
 ) {
     signal?.throwIfAborted();
     if (!options.path) throw new Error("Missing reference database");
@@ -197,6 +204,7 @@ export async function searchPosition(
             requestId,
             includeGames,
             background,
+            opening,
         );
         signal?.throwIfAborted();
         if (result.status === "error") throw new Error(result.error);

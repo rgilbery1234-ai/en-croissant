@@ -122,6 +122,7 @@ pub(super) struct DiskSearchCache(Connection);
 impl DiskSearchCache {
     const MAX_ROW: usize = 64 * 1024;
     const MAX_RESULTS: i64 = 2048;
+    const MAX_LEARNED: i64 = 32_768;
 
     pub(super) fn open(path: &Path) -> rusqlite::Result<Self> {
         let db = Connection::open(path)?;
@@ -131,15 +132,78 @@ impl DiskSearchCache {
         // for all reference databases, including old stamps and filtered searches.
         db.execute_batch(
             "PRAGMA page_size = 4096;
-             PRAGMA max_page_count = 4096;
+             PRAGMA max_page_count = 24576;
              PRAGMA cache_size = -512;
              CREATE TABLE IF NOT EXISTS results (
+                 sequence INTEGER PRIMARY KEY,
+                 key TEXT NOT NULL UNIQUE,
+                 summary BLOB NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS learned (
                  sequence INTEGER PRIMARY KEY,
                  key TEXT NOT NULL UNIQUE,
                  summary BLOB NOT NULL
              );",
         )?;
         Ok(Self(db))
+    }
+
+    pub(super) fn learned(&self, key: &SearchKey) -> Option<SearchSummary> {
+        let key = serde_json::to_string(key).ok()?;
+        let result: Vec<u8> = self
+            .0
+            .query_row(
+                "SELECT summary FROM learned WHERE key=? AND length(summary)<=?",
+                params![key, Self::MAX_ROW],
+                |row| row.get(0),
+            )
+            .ok()?;
+        serde_json::from_slice(&result).ok()
+    }
+
+    pub(super) fn remember(&mut self, key: &SearchKey, summary: &SearchSummary) {
+        let Ok(key) = serde_json::to_string(key) else {
+            return;
+        };
+        // Live indexing stores statistics, including verified empty results.
+        // Any decoded game references belong only in the ordinary search cache.
+        let stats = SearchSummary {
+            openings: summary.openings.clone(),
+            ids: None,
+        };
+        let Ok(payload) = serde_json::to_vec(&stats) else {
+            return;
+        };
+        if key.len() + payload.len() > Self::MAX_ROW {
+            return;
+        }
+        let mut insert = || -> rusqlite::Result<()> {
+            let tx = self.0.transaction()?;
+            if tx.execute(
+                "INSERT INTO learned(key, summary) VALUES(?, ?) ON CONFLICT(key) DO NOTHING",
+                params![key, payload],
+            )? != 0
+            {
+                tx.execute(
+                    "DELETE FROM learned WHERE sequence <= (
+                        SELECT sequence FROM learned ORDER BY sequence DESC LIMIT 1 OFFSET ?
+                    )",
+                    [Self::MAX_LEARNED],
+                )?;
+            }
+            tx.commit()
+        };
+        if matches!(insert(), Err(rusqlite::Error::SqliteFailure(error, _))
+            if error.code == rusqlite::ErrorCode::DiskFull)
+        {
+            let _ = self.0.execute_batch(
+                "DELETE FROM learned WHERE sequence IN (SELECT sequence FROM learned ORDER BY sequence LIMIT 512);",
+            );
+            let _ = self.0.execute(
+                "INSERT INTO learned(key, summary) VALUES(?, ?) ON CONFLICT(key) DO NOTHING",
+                params![key, payload],
+            );
+        }
     }
 
     pub(super) fn get(&self, key: &SearchKey, samples: bool) -> Option<SearchSummary> {
