@@ -545,6 +545,28 @@ pub(super) fn get_index_path(db_path: &Path) -> PathBuf {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    #[test]
+    fn v5_mapping_pins_the_file_and_resumes_at_the_next_block() {
+        let directory = tempfile::tempdir().unwrap();
+        let database = directory.path().join("mapped.db3");
+        create_database(&database, BATCH_ROWS + 1);
+        let stamp = DatabaseStamp::read(&database).unwrap();
+        generate(&database, stamp, |_, _| {}).unwrap();
+        let mut reader = IndexReader::open(&database, stamp).unwrap();
+        let first = reader.next_batch().unwrap().unwrap().len();
+        assert!(reader.mapped.as_ref().unwrap().view.is_some());
+        assert!(File::options()
+            .write(true)
+            .open(get_index_path(&database))
+            .is_err());
+        reader.release_view();
+        assert!(reader.mapped.as_ref().unwrap().view.is_none());
+        let second = reader.next_batch().unwrap().unwrap().len();
+        assert_eq!(first + second, BATCH_ROWS + 1);
+        assert!(reader.next_batch().unwrap().is_none());
+    }
+
     fn create_database(path: &Path, count: usize) {
         let db = Connection::open(path).unwrap();
         db.execute_batch(include_str!("create.sql")).unwrap();
