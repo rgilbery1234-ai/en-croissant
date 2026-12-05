@@ -6,7 +6,7 @@ permissions:
   contents: read
   actions: read
 env:
-  CANDIDATE_COMMIT: b61c20c8c94ebcbd5bfeb3d90df4411f00877c09
+  CANDIDATE_COMMIT: 795f6310a8c709c1c9e0bc63013054c739ed0b5d
 jobs:
   build:
     if: github.repository == 'rgilbery1234-ai/en-croissant'
@@ -64,7 +64,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        dataset: [fixture, gigabase]
+        dataset: ${{ fromJSON(contains(github.event.head_commit.message, '[fixture only]') && '["fixture"]' || '["fixture", "gigabase"]') }}
     steps:
       - uses: actions/checkout@v4
         with:
