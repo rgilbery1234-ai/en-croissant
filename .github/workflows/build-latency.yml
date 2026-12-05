@@ -1,7 +1,7 @@
 name: Chessora Build latency benchmark
 on:
   push:
-    branches: [feature/build-search-performance, feature/original-movement]
+    branches: [feature/build-search-performance, feature/original-movement, feature/restore-search-performance]
   workflow_dispatch:
 permissions:
   contents: read

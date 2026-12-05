@@ -577,11 +577,19 @@ fn open_index(
     Ok(IndexReader::open(file, stamp)?)
 }
 
-fn query_pool() -> Result<&'static rayon::ThreadPool, Error> {
-    static POOL: OnceLock<Result<rayon::ThreadPool, rayon::ThreadPoolBuildError>> = OnceLock::new();
-    POOL.get_or_init(|| {
+fn query_pool(background: bool) -> Result<&'static rayon::ThreadPool, Error> {
+    static FOREGROUND: OnceLock<Result<rayon::ThreadPool, rayon::ThreadPoolBuildError>> =
+        OnceLock::new();
+    static BACKGROUND: OnceLock<Result<rayon::ThreadPool, rayon::ThreadPoolBuildError>> =
+        OnceLock::new();
+    let (pool, limit) = if background {
+        (&BACKGROUND, 2)
+    } else {
+        (&FOREGROUND, 4)
+    };
+    pool.get_or_init(|| {
         let threads =
-            std::thread::available_parallelism().map_or(1, |cores| (cores.get() - 1).clamp(1, 2));
+            std::thread::available_parallelism().map_or(1, |cores| cores.get().min(limit));
         rayon::ThreadPoolBuilder::new().num_threads(threads).build()
     })
     .as_ref()
@@ -683,8 +691,9 @@ fn scan_index(
     query: &GameQuery,
     cancellation: &SearchCancellation,
     samples: bool,
+    background: bool,
     profile: &mut SearchProfile,
-    mut yield_to_foreground: impl FnMut() -> Result<Option<Arc<SearchSummary>>, Error>,
+    mut yield_to_foreground: impl FnMut(&mut IndexReader) -> Result<Option<Arc<SearchSummary>>, Error>,
     mut progress: impl FnMut(usize, usize),
 ) -> Result<Arc<SearchSummary>, Error> {
     let result = query
@@ -696,7 +705,7 @@ fn scan_index(
             "draw" => Some(GameResult::Draw),
             _ => None,
         });
-    let pool = query_pool()?;
+    let pool = query_pool(background)?;
     let mut matches = Matches::default();
     let mut processed = 0;
     let total = index.total;
@@ -704,7 +713,7 @@ fn scan_index(
     let mut last_update = Instant::now();
     loop {
         cancellation.check()?;
-        if let Some(summary) = yield_to_foreground()? {
+        if let Some(summary) = yield_to_foreground(index)? {
             profile.pauses += 1;
             return Ok(summary);
         }
@@ -874,12 +883,14 @@ pub async fn search_position(
                         &query,
                         cancellation,
                         samples,
+                        background,
                         &mut profile,
-                        || {
+                        |index| {
                             if background
                                 && state.database_search.foreground.load(Ordering::SeqCst) != 0
                             {
                                 pauses += 1;
+                                index.release_view();
                                 drop(permit.take());
                                 permit = Some(runtime.block_on(request.wait_background())?);
                                 return Ok(from_memory());
@@ -1000,7 +1011,7 @@ pub async fn is_position_in_db(
             return Ok(!cached.openings.is_empty());
         }
         let mut index = open_index(&file, stamp, &app, "analysis-novelty", false)?;
-        let pool = query_pool()?;
+        let pool = query_pool(true)?;
         while !cancelled.load(Ordering::Relaxed) {
             let Some(batch) = index.next_batch()? else {
                 return Ok(false);

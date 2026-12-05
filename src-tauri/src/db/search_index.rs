@@ -9,6 +9,16 @@ use rkyv::{rancor, util::AlignedVec, Archive, Deserialize, Serialize};
 use rusqlite::{limits::Limit, Connection, OpenFlags};
 use tempfile::NamedTempFile;
 
+#[cfg(windows)]
+use {
+    memmap2::{Mmap, MmapOptions},
+    std::{
+        io::{Seek, SeekFrom},
+        mem::align_of,
+        os::windows::fs::OpenOptionsExt,
+    },
+};
+
 use crate::error::Error;
 
 use super::encoding::iter_mainline_move_bytes;
@@ -206,18 +216,66 @@ fn read_u64(reader: &mut impl Read) -> io::Result<u64> {
     Ok(u64::from_le_bytes(bytes))
 }
 
-/// The reader retains one aligned archive. Its size is independent of the number of games.
+#[cfg(windows)]
+struct MappedIndex {
+    position: u64,
+    len: u64,
+    view_start: u64,
+    view: Option<Mmap>,
+}
+
+#[cfg(windows)]
+impl MappedIndex {
+    const WINDOW_BYTES: u64 = 32 * 1024 * 1024;
+
+    fn take(&mut self, file: &File, count: usize) -> io::Result<Option<&[u8]>> {
+        let start = self.position;
+        let end = start
+            .checked_add(count as u64)
+            .filter(|end| *end <= self.len)
+            .ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof))?;
+        if self
+            .view
+            .as_ref()
+            .is_none_or(|view| end > self.view_start + view.len() as u64)
+        {
+            self.view = None;
+            self.view_start = start;
+            let size = (self.len - start).min(Self::WINDOW_BYTES) as usize;
+            // The Windows file handle denies shared writes, including truncation. An
+            // atomic replacement can only switch the path to a different file.
+            self.view = unsafe { MmapOptions::new().offset(start).len(size).map(file) }.ok();
+        }
+        self.position = end;
+        Ok(self.view.as_ref().map(|view| {
+            let offset = (start - self.view_start) as usize;
+            &view[offset..offset + count]
+        }))
+    }
+}
+
+/// Validate one archive at a time, with a bounded view where the file can be pinned safely.
 pub(super) struct IndexReader {
     reader: BufReader<File>,
     buffer: AlignedVec,
     legacy: bool,
     remaining: usize,
     pub(super) total: usize,
+    #[cfg(windows)]
+    mapped: Option<MappedIndex>,
 }
 
 impl IndexReader {
     pub(super) fn open(database: &Path, stamp: DatabaseStamp) -> io::Result<Self> {
-        let file = File::open(get_index_path(database))?;
+        let path = get_index_path(database);
+        #[cfg(windows)]
+        let (file, can_map) = match File::options().read(true).share_mode(0x1 | 0x4).open(&path) {
+            // FILE_SHARE_READ | FILE_SHARE_DELETE
+            Ok(file) => (file, true),
+            Err(_) => (File::open(&path)?, false),
+        };
+        #[cfg(not(windows))]
+        let file = File::open(path)?;
         let metadata = file.metadata()?;
         let mut reader = BufReader::new(file);
         let mut magic = [0; 4];
@@ -251,16 +309,80 @@ impl IndexReader {
             _ => return Err(invalid_data("Search index needs rebuilding")),
         };
 
+        #[cfg(windows)]
+        let mapped = if can_map && !legacy {
+            Some(MappedIndex {
+                position: reader.stream_position()?,
+                len: metadata.len(),
+                view_start: 0,
+                view: None,
+            })
+        } else {
+            None
+        };
         Ok(Self {
             reader,
             buffer,
             legacy,
             remaining: total,
             total,
+            #[cfg(windows)]
+            mapped,
         })
     }
 
+    pub(super) fn release_view(&mut self) {
+        #[cfg(windows)]
+        if let Some(mapped) = &mut self.mapped {
+            mapped.view = None;
+        }
+    }
+
     pub(super) fn next_batch(&mut self) -> io::Result<Option<&[ArchivedSearchGameEntry]>> {
+        #[cfg(windows)]
+        if let Some(mapped) = &mut self.mapped {
+            if self.remaining == 0 {
+                if mapped.position != mapped.len {
+                    return Err(invalid_data("Unexpected trailing search index data"));
+                }
+                return Ok(None);
+            }
+            let prefix = mapped.position;
+            let size = match mapped.take(self.reader.get_ref(), 4)? {
+                Some(bytes) => u32::from_le_bytes(bytes.try_into().unwrap()),
+                None => {
+                    self.reader.seek(SeekFrom::Start(prefix))?;
+                    read_u32(&mut self.reader)?
+                }
+            } as usize;
+            if size == 0 || size > MAX_ARCHIVE_BYTES {
+                return Err(invalid_data("Invalid search index block size"));
+            }
+            let payload = mapped.position;
+            let bytes = match mapped.take(self.reader.get_ref(), size)? {
+                // V5 archive roots and entries generally have four-byte alignment.
+                Some(bytes)
+                    if bytes
+                        .as_ptr()
+                        .align_offset(align_of::<ArchivedSearchGameEntry>())
+                        == 0 =>
+                {
+                    bytes
+                }
+                Some(bytes) => {
+                    self.buffer.resize(size, 0);
+                    self.buffer.copy_from_slice(bytes);
+                    &self.buffer
+                }
+                None => {
+                    self.reader.seek(SeekFrom::Start(payload))?;
+                    self.buffer.resize(size, 0);
+                    self.reader.read_exact(&mut self.buffer)?;
+                    &self.buffer
+                }
+            };
+            return checked_entries(bytes, &mut self.remaining).map(Some);
+        }
         if self.remaining == 0 {
             if !self.reader.fill_buf()?.is_empty() {
                 return Err(invalid_data("Unexpected trailing search index data"));
@@ -277,13 +399,20 @@ impl IndexReader {
             self.reader.read_exact(&mut self.buffer)?;
         }
 
-        let entries = archive(&self.buffer)?.entries.as_slice();
-        if entries.is_empty() || entries.len() > self.remaining {
-            return Err(invalid_data("Invalid search index block game count"));
-        }
-        self.remaining -= entries.len();
-        Ok(Some(entries))
+        checked_entries(&self.buffer, &mut self.remaining).map(Some)
     }
+}
+
+fn checked_entries<'a>(
+    bytes: &'a [u8],
+    remaining: &mut usize,
+) -> io::Result<&'a [ArchivedSearchGameEntry]> {
+    let entries = archive(bytes)?.entries.as_slice();
+    if entries.is_empty() || entries.len() > *remaining {
+        return Err(invalid_data("Invalid search index block game count"));
+    }
+    *remaining -= entries.len();
+    Ok(entries)
 }
 
 fn write_batch(writer: &mut impl Write, index: &mut SearchIndex) -> io::Result<()> {
