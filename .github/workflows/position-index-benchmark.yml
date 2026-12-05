@@ -9,7 +9,7 @@ env:
   CANDIDATE_COMMIT: 795f6310a8c709c1c9e0bc63013054c739ed0b5d
 jobs:
   build:
-    if: github.repository == 'rgilbery1234-ai/en-croissant' && !contains(github.event.head_commit.message, '[fixture only]') && !contains(github.event.head_commit.message, '[upstream only]')
+    if: github.repository == 'rgilbery1234-ai/en-croissant' && !contains(github.event.head_commit.message, '[fixture only]') && !contains(github.event.head_commit.message, '[workspace only]')
     runs-on: windows-2022
     timeout-minutes: 45
     env:
@@ -64,7 +64,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        dataset: ${{ fromJSON(contains(github.event.head_commit.message, '[fixture only]') && '["fixture"]' || contains(github.event.head_commit.message, '[upstream only]') && '["gigabase"]' || '["fixture", "gigabase"]') }}
+        dataset: ${{ fromJSON(contains(github.event.head_commit.message, '[fixture only]') && '["fixture"]' || contains(github.event.head_commit.message, '[workspace only]') && '["gigabase"]' || '["fixture", "gigabase"]') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -98,8 +98,8 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-          CHESSORA_UPSTREAM_WORKSPACE_ONLY: ${{ contains(github.event.head_commit.message, '[upstream only]') }}
-          CANDIDATE_ARTIFACT_RUN: ${{ contains(github.event.head_commit.message, '[fixture only]') && '47565606654' || github.run_id }}
+          CHESSORA_WORKSPACE_ONLY: ${{ contains(github.event.head_commit.message, '[workspace only]') }}
+          CANDIDATE_ARTIFACT_RUN: ${{ (contains(github.event.head_commit.message, '[fixture only]') || contains(github.event.head_commit.message, '[workspace only]')) && '47565606654' || github.run_id }}
         run: node scripts/test-position-index-windows.mjs upstream.exe stable.exe $env:CANDIDATE_COMMIT benchmark-results ${{ matrix.dataset }} $env:BENCHMARK_ENGINE
       - uses: actions/upload-artifact@v4
         if: always()

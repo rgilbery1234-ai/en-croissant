@@ -26,7 +26,7 @@ assert.equal(process.platform, "win32");
 assert.equal(process.env.GITHUB_ACTIONS, "true", "Use a disposable Windows runner.");
 const [upstreamInstaller, stableInstaller, candidateCommit, directory, mode, stockfish] = process.argv.slice(2);
 assert.ok(["fixture", "gigabase"].includes(mode));
-const stockOnly = process.env.CHESSORA_UPSTREAM_WORKSPACE_ONLY === "true";
+const workspaceOnly = process.env.CHESSORA_WORKSPACE_ONLY === "true";
 const output = resolve(directory);
 const work = join(process.env.RUNNER_TEMP, "Position index benchmark");
 const nativeFile = join(work, "Gigabase.duckdb");
@@ -383,13 +383,13 @@ async function workspace(app, file) {
   await withApp(app, "workspace", async (socket, samples, hardware) => {
     value.hardware = hardware;
     for (const color of ["white", "black"]) {
-      await browser(socket, (documents, file) => {
+      await browser(socket, (documents, file, minGames) => {
         sessionStorage.clear();
         localStorage.setItem("document-dir", JSON.stringify(documents));
         localStorage.setItem("reference-database", JSON.stringify(file));
-        localStorage.setItem("coverage-min-games", "1");
+        localStorage.setItem("coverage-min-games", JSON.stringify(minGames));
         location.reload();
-      }, documents, file);
+      }, documents, file, mode === "gigabase" ? 200_000 : 1);
       await click(socket, 'a[href="/files"]');
       await click(socket, "span, p", "Index " + color);
       await until(
@@ -482,20 +482,6 @@ async function workspace(app, file) {
   return value;
 }
 
-if (stockOnly) {
-  await collect(upstream);
-  report.workspace = { upstream: await workspace(upstream, upstreamFile) };
-  assert.equal(await digest(stableFile), originalHash);
-  assert.equal(await digest(upstreamFile), originalHash);
-  report.databasePreserved = true;
-  report.storage = {
-    sqlite: statSync(stableFile).size,
-    v4: statSync(indexPath(upstreamFile)).size,
-  };
-  save();
-  process.exit(0);
-}
-
 const v5Stamp = await prepareCandidate();
 await collect(stable);
 report.workspace = {};
@@ -506,12 +492,16 @@ try {
 }
 save();
 await collect(upstream);
+if (workspaceOnly) {
+  report.workspace.upstream = await workspace(upstream, upstreamFile);
+  save();
+}
 install(candidate);
 const readyFile = (file) => file + ".openings.sqlite3";
 const partialFile = (file) => file + ".openings.partial.sqlite3";
 const openingStatus = (socket, file) => invoke(socket, "opening_index_status", { file });
 const startIndex = (socket, file, depth) => invoke(socket, "start_opening_index", { file, depth });
-const benchmarkDepths = mode === "fixture" ? [20, 60] : [20, 30, 40, 60];
+const benchmarkDepths = workspaceOnly ? [60] : mode === "fixture" ? [20, 60] : [20, 30, 40, 60];
 
 function temporarySpace() {
   return readdirSync(work).filter((name) =>
@@ -549,7 +539,7 @@ for (const depth of benchmarkDepths) {
   linkSync(indexPath(stableFile), indexPath(file));
   const data = report.depths[depth] = { metric: { timeline: [], peakBytes: 0 }, resources: {} };
   const { metric } = data;
-  if (depth === 60 && mode === "gigabase") {
+  if (depth === 60 && mode === "gigabase" && !workspaceOnly) {
     await withApp(app, "interrupt", async (socket, samples, hardware) => {
       data.hardware = hardware;
       const started = Date.now();
