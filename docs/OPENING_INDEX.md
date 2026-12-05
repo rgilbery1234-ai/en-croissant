@@ -30,19 +30,19 @@ The portable SQLite implementation is in `src-tauri/src/db/opening_index`. It us
 The local comparison used a 64,000-game systematic sample exported from the actual Gigabase. The isolated Linux Rust program used the same builder code. Peak RSS here measures that program alone. It excludes WebView and cannot establish native Windows responsiveness.
 
 | Candidate depth | Indexed positions | Build time | Peak RSS | Final sidecar | Peak sidecar and scratch |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| 20 plies | 434,057 | 4.68 s | 77 MiB | 34.1 MiB | 63.2 MiB |
-| 30 plies | 1,000,000 | 8.19 s | 230 MiB | 76.7 MiB | 142.4 MiB |
-| 40 plies | 1,000,000 | 9.01 s | 267 MiB | 76.7 MiB | 142.4 MiB |
-| 60 plies | 1,000,000 | 10.26 s | 483 MiB | 76.8 MiB | 142.4 MiB |
+| --------------- | ----------------: | ---------: | -------: | ------------: | -----------------------: |
+| 20 plies        |           434,057 |     4.68 s |   77 MiB |      34.1 MiB |                 63.2 MiB |
+| 30 plies        |         1,000,000 |     8.19 s |  230 MiB |      76.7 MiB |                142.4 MiB |
+| 40 plies        |         1,000,000 |     9.01 s |  267 MiB |      76.7 MiB |                142.4 MiB |
+| 60 plies        |         1,000,000 |    10.26 s |  483 MiB |      76.8 MiB |                142.4 MiB |
 
 The storage experiment wrote the same million packed rows to each engine and checked all 1,064 lookup results byte for byte. Times are storage bindings only, with the operating-system cache available. No PGN replay or WebView calls are included.
 
-| Store | Encode and write | Size | Open connection median / p95 | Reopen and query median / p95 |
-| --- | ---: | ---: | ---: | ---: |
-| SQLite | 1.77 s | 76.7 MiB | 0.007 / 0.051 ms | 0.048 / 0.171 ms |
-| RocksDB with LZ4 | 1.10 s | 34.6 MiB | 0.005 / 0.007 ms | 2.815 / 3.778 ms |
-| Sorted file with mapped reads | 1.36 s | 71.1 MiB | 0.006 / 0.017 ms | 0.049 / 0.091 ms |
+| Store                         | Encode and write |     Size | Open connection median / p95 | Reopen and query median / p95 |
+| ----------------------------- | ---------------: | -------: | ---------------------------: | ----------------------------: |
+| SQLite                        |           1.77 s | 76.7 MiB |             0.007 / 0.051 ms |              0.048 / 0.171 ms |
+| RocksDB with LZ4              |           1.10 s | 34.6 MiB |             0.005 / 0.007 ms |              2.815 / 3.778 ms |
+| Sorted file with mapped reads |           1.36 s | 71.1 MiB |             0.006 / 0.017 ms |              0.049 / 0.091 ms |
 
 RocksDB compressed these rows best and was a few microseconds faster with an open handle. SQLite met the latency target comfortably in this test and provides transactions, checkpoint recovery and Windows builds in the existing stack. The sorted file offered a modest size reduction and would require a separate writer and recovery scheme. The prototype therefore uses SQLite. Native results determine whether the default depth and release scope should change.
 
