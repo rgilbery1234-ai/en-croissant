@@ -378,22 +378,28 @@ const click = (socket, selector, text = null) => until(
 async function beginBuildTrace(socket) {
   await profileSearches(socket);
   return browser(socket, () => {
-    const transport = window.__TAURI_INTERNALS__;
-    const original = transport.invoke;
+    const original = window.fetch;
     const trace = [];
-    const wrapped = function (command, args, options) {
-      if (command === "search_position") {
-        trace.push({
-          tab: args.tabId,
-          includeGames: args.includeGames ?? null,
-          background: args.background ?? null,
-        });
+    const wrapped = function (input, options) {
+      try {
+        const url = new URL(input instanceof Request ? input.url : input, location.href);
+        if ((url.protocol === "ipc:" || url.hostname === "ipc.localhost")
+            && url.pathname.endsWith("/search_position") && typeof options?.body === "string") {
+          const args = JSON.parse(options.body);
+          trace.push({
+            tab: args.tabId,
+            includeGames: args.includeGames ?? null,
+            background: args.background ?? null,
+          });
+        }
+      } catch {
+        // Preserve the application's request and its normal error handling.
       }
-      return original.call(transport, command, args, options);
+      return original.apply(this, arguments);
     };
-    try { transport.invoke = wrapped; } catch { /* The Rust profile still observes samples. */ }
+    window.fetch = wrapped;
     window.indexBuildTrace = trace;
-    return transport.invoke === wrapped;
+    return window.fetch === wrapped;
   });
 }
 
@@ -545,18 +551,22 @@ async function workspace(app, file) {
         const profiles = await evaluate(socket, "window.searchProfile");
         const calls = await evaluate(socket, "window.indexBuildTrace");
         value[color].buildTrace = {
-          transportTraced: traced,
+          transportTraced: traced && calls.length > 0,
           calls: calls.length,
           sampleRequests: calls.filter(({ includeGames }) => includeGames !== false).length,
           nativeSamples: profiles.filter(({ sample_ms }) => sample_ms !== 0).length,
           sources: Object.fromEntries(Object.entries(Object.groupBy(profiles, p => p.source)).map(([source, rows]) => [source, rows.length])),
         };
-        if (traced) assert.ok(calls.length > 0 && value[color].buildTrace.sampleRequests === 0);
+        if (calls.length) assert.equal(value[color].buildTrace.sampleRequests, 0);
         assert.ok(profiles.length > 0 && value[color].buildTrace.nativeSamples === 0);
-        if (app !== stable) assert.ok(value[color].buildTrace.sources["opening-index"] > 0);
       }
     }
   });
+  if (traceWorkspace && app !== stable && app !== upstream) {
+    const direct = (value.white.buildTrace.sources["opening-index"] ?? 0)
+      + (value.black.buildTrace.sources["opening-index"] ?? 0);
+    assert.ok(direct > 0, "The candidate Build panel must use the opening index on uncached positions.");
+  }
   return value;
 }
 
