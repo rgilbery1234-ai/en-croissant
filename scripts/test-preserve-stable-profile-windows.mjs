@@ -36,8 +36,12 @@ const stored = {
   [`deck-${pgn}-0`]: JSON.stringify({
     positions: [
       {
-        fen,
-        answer: "e4",
+        // The original trainer skips the root. Seed the real card for 2.Nf3
+        // so opening the repertoire does not reconcile away a synthetic card.
+        fen: verifySearch
+          ? "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
+          : fen,
+        answer: verifySearch ? "Nf3" : "e4",
         card: {
           due: "2025-01-05T00:00:00.000Z",
           stability: 4,
@@ -207,7 +211,10 @@ async function checkCoverage(socket) {
 }
 await withInstallation(candidate, toVersion, 41787, async (socket) => {
   await confirmPreservation(socket);
-  if (verifySearch) await checkCoverage(socket);
+  if (verifySearch) {
+    await checkCoverage(socket);
+    assert.deepEqual(await readSettings(socket), stored);
+  }
 });
 if (recovery === "--recovery") {
   await withInstallation(stable, fromVersion, 41788, confirmPreservation);
