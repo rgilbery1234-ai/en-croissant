@@ -1,0 +1,52 @@
+name: Verify search and repertoire compatibility on Windows
+on:
+  push:
+    branches: [test/search-profile-check]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  install:
+    if: github.repository == 'rgilbery1234-ai/en-croissant'
+    runs-on: windows-2022
+    timeout-minutes: 12
+    env:
+      CHESSORA_PRESERVE_FROM: '0.15.10'
+      CHESSORA_PRESERVE_TO: '0.15.10'
+      CHESSORA_VERIFY_STABLE_SEARCH: 'true'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          name: Chessora-0.15.10-Windows-x64-preview
+          run-id: 47481331155
+          github-token: ${{ github.token }}
+          path: candidate
+      - name: Verify package provenance
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $baseline = 'Chessora_0.15.10_x64-setup.exe'
+          curl.exe -fsSL --retry 3 -o stable.exe "https://github.com/rgilbery1234-ai/en-croissant/releases/download/chessora-v0.15.10/$baseline"
+          if ((Get-FileHash stable.exe -Algorithm SHA256).Hash -ne '27d59ababb5367826f56917b11f6963b57557ca49f94180600233a2bdc92c1ff') {
+            throw 'The Stable installer checksum does not match.'
+          }
+          if ((Get-Content candidate/SOURCE-COMMIT.txt -Raw).Trim() -ne 'e0bea5701315480308e54b34011e6c851eb75a7a') {
+            throw 'Unexpected candidate source.'
+          }
+          $checksum = (Get-Content candidate/SHA256SUMS.txt | Where-Object { $_.EndsWith("  $baseline") }) -split '\s+', 2
+          if ((Get-FileHash "candidate/$baseline" -Algorithm SHA256).Hash -ne $checksum[0]) {
+            throw 'The candidate package checksum does not match.'
+          }
+      - name: Verify saved profile, opening statistics and native Build coverage
+        run: node scripts/test-preserve-stable-profile-windows.mjs stable.exe candidate/Chessora_0.15.10_x64-setup.exe verification --recovery
+      - uses: actions/upload-artifact@v4
+        with:
+          name: search-profile-verification
+          path: verification/
+          if-no-files-found: error
