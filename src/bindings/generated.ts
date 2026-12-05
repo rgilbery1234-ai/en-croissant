@@ -350,6 +350,30 @@ async searchPosition(file: string, query: GameQuery, tabId: string, requestId: s
     else return { status: "error", error: e  as any };
 }
 },
+async openingIndexStatus(file: string) : Promise<Result<OpeningIndexStatus, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("opening_index_status", { file }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async startOpeningIndex(file: string, depth: number | null) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("start_opening_index", { file, depth }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async stopOpeningIndex(file: string, cancel: boolean) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("stop_opening_index", { file, cancel }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async getPlayers(file: string, query: PlayerQuery) : Promise<Result<QueryResponse<Player[]>, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("get_players", { file, query }) };
@@ -527,6 +551,8 @@ export type PlayerQuery = { options: QueryOptions<PlayerSort>; name?: string | n
 export type PlayerSort = "id" | "name" | "elo"
 export type PlayersTime = { white: number; black: number; winc: number; binc: number }
 export type PositionQueryJs = { fen: string; type_: string }
+export type OpeningIndexPhase = "missing" | "discovering" | "counting" | "saving" | "stopping" | "paused" | "ready" | "failed"
+export type OpeningIndexStatus = { phase: OpeningIndexPhase; depth: number; processed: number; total: number; positions: number; storage_bytes: number; games_per_second: number | null; remaining_seconds: number | null; error: string | null }
 export type PositionStats = { move: string; white: number; draw: number; black: number }
 export type ProgressEvent = { id: string; progress: number; finished: boolean }
 export type ProgressItem = { id: string; progress: number; finished: boolean }

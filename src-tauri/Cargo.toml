@@ -27,6 +27,8 @@ csv = "1.1.6"
 lazy_static = "1.4.0"
 btoi = "0.4.2"
 rusqlite = { version = "0.28.0", features = ["bundled", "limits"] }
+crc32fast = "1"
+fs2 = "0.4.3"
 bzip2 = "0.4.3"
 zstd = "0.13"
 diesel = { version = "2.0.2", features = ["sqlite", "returning_clauses_for_sqlite_3_35", "r2d2"] }
@@ -66,6 +68,9 @@ tauri-plugin-opener = "2"
 memmap2 = "0.9"
 rkyv = { version = "0.8", features = ["bytecheck"] }
 polyglot-book-rs = "0.1.0"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Threading"] }
 
 [features]
 # by default Tauri runs in production mode

@@ -148,6 +148,9 @@ fn main() {
             get_games,
             search_position,
             cancel_position_search,
+            db::opening_index::tasks::opening_index_status,
+            db::opening_index::tasks::start_opening_index,
+            db::opening_index::tasks::stop_opening_index,
             get_players,
             get_puzzle_db_info,
             get_puzzle_themes,
@@ -240,6 +243,7 @@ fn main() {
             Ok(())
         })
         .manage(AppState::default())
+        .manage(db::opening_index::tasks::OpeningIndexTasks::default())
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| {

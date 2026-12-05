@@ -2,6 +2,7 @@ mod duckdb_import;
 pub mod install;
 mod encoding;
 mod models;
+pub(crate) mod opening_index;
 mod ops;
 mod schema;
 mod search;

@@ -1410,11 +1410,13 @@ dependencies = [
  "btoi",
  "bzip2",
  "chrono",
+ "crc32fast",
  "csv",
  "dashmap 6.0.1",
  "derivative",
  "diesel",
  "flate2",
+ "fs2",
  "futures-util",
  "governor",
  "lazy_static",
@@ -1455,6 +1457,7 @@ dependencies = [
  "thiserror 2.0.17",
  "tokio",
  "vampirc-uci",
+ "windows-sys 0.61.2",
  "zip 2.1.6",
  "zstd",
 ]
@@ -1697,6 +1700,16 @@ checksum = "df420e2e84819663797d1ec6544b13c5be84629e7bb00dc960d6917db2987843"
 dependencies = [
  "mac",
  "new_debug_unreachable",
+]
+
+[[package]]
+name = "fs2"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9564fc758e15025b46aa6643b1b77d047d1a56a1aea6e01002ac0c7026876213"
+dependencies = [
+ "libc",
+ "winapi",
 ]
 
 [[package]]

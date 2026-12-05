@@ -36,6 +36,7 @@ use crate::{
 };
 
 use super::{
+    opening_index::{self, Outcome},
     search_cache::{DiskSearchCache, SearchCache, SearchKey, SearchSummary},
     GameQuery,
 };
@@ -443,6 +444,10 @@ impl SearchState {
         })
     }
 
+    pub(super) fn has_foreground_search(&self) -> bool {
+        self.foreground.load(Ordering::Relaxed) != 0
+    }
+
     pub(super) fn clear_cache(&self) {
         *self.cache.lock().unwrap() = SearchCache::default();
     }
@@ -804,6 +809,54 @@ fn sample_games(
     Ok(games)
 }
 
+fn indexed_outcome(query: &GameQuery) -> Option<Outcome> {
+    let GameQuery {
+        options: None,
+        player1: None,
+        player2: None,
+        tournament_id: None,
+        start_date: None,
+        end_date: None,
+        range1: None,
+        range2: None,
+        sides: None,
+        outcome: None,
+        position: _,
+        wanted_result,
+    } = query else {
+        return None;
+    };
+    match wanted_result.as_deref() {
+        None | Some("any") => Some(Outcome::All),
+        Some("whitewon") => Some(Outcome::White),
+        Some("draw") => Some(Outcome::Draw),
+        Some("blackwon") => Some(Outcome::Black),
+        _ => None,
+    }
+}
+
+fn opening_summary(
+    file: &Path,
+    stamp: DatabaseStamp,
+    query: &GameQuery,
+    position: &PositionQuery,
+    samples: bool,
+) -> Option<SearchSummary> {
+    let PositionQuery::Exact(exact) = position else {
+        return None;
+    };
+    if samples {
+        return None;
+    }
+    match opening_index::lookup(file, stamp, &exact.position, indexed_outcome(query)?) {
+        Ok(openings) => openings.map(|openings| SearchSummary { openings, ids: None }),
+        Err(error) => {
+            log::debug!("Opening index unavailable for this search: {error}");
+            None
+        }
+    }
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn search_position(
@@ -844,6 +897,9 @@ pub async fn search_position(
         let summary = if let Some(summary) = cached {
             profile.source = "memory";
             Some(summary)
+        } else if let Some(summary) = opening_summary(&file, stamp, &query, &filter.query, samples) {
+            profile.source = "opening-index";
+            Some(Arc::new(summary))
         } else {
             let cached = state
                 .database_search
