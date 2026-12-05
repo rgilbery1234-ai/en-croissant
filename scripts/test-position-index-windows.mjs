@@ -263,16 +263,20 @@ await withApp(upstream, "legacy-index", async (socket, samples, hardware) => {
   save();
 }, 12);
 const artifact = "opening-index-native-build";
+const artifactRun = process.env.CANDIDATE_ARTIFACT_RUN || process.env.GITHUB_RUN_ID;
 await until(() => {
   const records = JSON.parse(execFileSync("gh", [
-    "api", "repos/rgilbery1234-ai/en-croissant/actions/runs/" + process.env.GITHUB_RUN_ID + "/artifacts",
+    "api", "repos/rgilbery1234-ai/en-croissant/actions/runs/" + artifactRun + "/artifacts",
   ], { encoding: "utf8" }));
   return records.artifacts.some((item) => item.name === artifact && !item.expired);
 }, "the exact-commit Windows benchmark executable", 20 * 60_000);
-execFileSync("gh", [
-  "run", "download", process.env.GITHUB_RUN_ID, "--repo", "rgilbery1234-ai/en-croissant",
-  "--name", artifact, "--dir", "candidate",
-], { timeout: 180_000, stdio: "inherit" });
+await until(() => {
+  execFileSync("gh", [
+    "run", "download", artifactRun, "--repo", "rgilbery1234-ai/en-croissant",
+    "--name", artifact, "--dir", "candidate",
+  ], { timeout: 60_000, stdio: "inherit" });
+  return true;
+}, "the downloadable candidate package", 180_000);
 assert.equal(readFileSync("candidate/SOURCE-COMMIT.txt", "utf8").trim(), candidateCommit);
 const candidateHash = await digest(candidate.installer);
 assert.ok(readFileSync("candidate/SHA256SUMS.txt", "utf8").toLowerCase().includes(candidateHash));

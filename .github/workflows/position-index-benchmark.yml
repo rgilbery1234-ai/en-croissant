@@ -9,7 +9,7 @@ env:
   CANDIDATE_COMMIT: 795f6310a8c709c1c9e0bc63013054c739ed0b5d
 jobs:
   build:
-    if: github.repository == 'rgilbery1234-ai/en-croissant'
+    if: github.repository == 'rgilbery1234-ai/en-croissant' && !contains(github.event.head_commit.message, '[fixture only]')
     runs-on: windows-2022
     timeout-minutes: 45
     env:
@@ -98,6 +98,7 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          CANDIDATE_ARTIFACT_RUN: ${{ contains(github.event.head_commit.message, '[fixture only]') && '47565606654' || github.run_id }}
         run: node scripts/test-position-index-windows.mjs upstream.exe stable.exe $env:CANDIDATE_COMMIT benchmark-results ${{ matrix.dataset }} $env:BENCHMARK_ENGINE
       - uses: actions/upload-artifact@v4
         if: always()
