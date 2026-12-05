@@ -1,0 +1,106 @@
+name: Chessora native opening index benchmark
+on:
+  push:
+    branches: [test/local-position-index]
+permissions:
+  contents: read
+  actions: read
+env:
+  CANDIDATE_COMMIT: 60cad783b7f180643f50102ba3b354aab03bb147
+jobs:
+  build:
+    if: github.repository == 'rgilbery1234-ai/en-croissant'
+    runs-on: windows-2022
+    timeout-minutes: 45
+    env:
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CANDIDATE_COMMIT }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: '10.32.1'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: ./src-tauri -> target
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint:ci
+      - run: pnpm test
+      - run: ./scripts/prepare-database-tools.ps1
+      - run: cargo test --locked --release --target x86_64-pc-windows-msvc --manifest-path src-tauri/Cargo.toml
+      - name: Build the Windows executable for runner tests
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          pnpm tauri build --target x86_64-pc-windows-msvc --bundles nsis -- --locked
+          $installer = 'Chessora_0.15.11_x64-setup.exe'
+          New-Item -ItemType Directory -Path internal-build | Out-Null
+          Copy-Item "src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/$installer" internal-build/
+          git rev-parse HEAD | Set-Content internal-build/SOURCE-COMMIT.txt
+          "$((Get-FileHash "internal-build/$installer" -Algorithm SHA256).Hash)  $installer" | Set-Content internal-build/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: opening-index-native-build
+          path: internal-build/
+          retention-days: 1
+          if-no-files-found: error
+
+  compare:
+    if: github.repository == 'rgilbery1234-ai/en-croissant'
+    runs-on: windows-2022
+    timeout-minutes: 170
+    strategy:
+      fail-fast: false
+      matrix:
+        dataset: [fixture, gigabase]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: '10.32.1'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Verify the released applications and prepare Stockfish
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          curl.exe -fsSL --retry 3 -o upstream.exe https://github.com/franciscoBSalgueiro/en-croissant/releases/download/v0.15.1/en-croissant_0.15.1_x64-setup.exe
+          if ((Get-FileHash upstream.exe -Algorithm SHA256).Hash -ne '47e09ae4bf6db2f41bca4f82c23efc578148bbbcc91fa114300cb8f65f8a0219') {
+            throw 'Upstream installer checksum mismatch.'
+          }
+          curl.exe -fsSL --retry 3 -o stable.exe https://github.com/rgilbery1234-ai/en-croissant/releases/download/chessora-v0.15.11/Chessora_0.15.11_x64-setup.exe
+          if ((Get-FileHash stable.exe -Algorithm SHA256).Hash -ne '24c433ae4e417ad3eb98dec3ad2a837d93b8c9ff0bba60d9da61a7b3d4791119') {
+            throw 'Stable installer checksum mismatch.'
+          }
+          curl.exe -fsSL --retry 3 -o stockfish.zip https://github.com/official-stockfish/Stockfish/releases/download/sf_17.1/stockfish-windows-x86-64-sse41-popcnt.zip
+          Expand-Archive stockfish.zip
+          $engine = Get-ChildItem stockfish -Recurse -File -Filter '*.exe' | Select-Object -First 1
+          if (-not $engine) { throw 'Stockfish executable missing.' }
+          "BENCHMARK_ENGINE=$($engine.FullName)" >> $env:GITHUB_ENV
+      - name: Compare indexing depths and query both released applications on the same SQLite data
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/test-position-index-windows.mjs upstream.exe stable.exe $env:CANDIDATE_COMMIT benchmark-results ${{ matrix.dataset }} $env:BENCHMARK_ENGINE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: opening-index-${{ matrix.dataset }}
+          path: benchmark-results/
+          if-no-files-found: error

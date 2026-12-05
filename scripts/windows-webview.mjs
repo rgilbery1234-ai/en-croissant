@@ -27,7 +27,7 @@ export function connect(url) {
 }
 
 let nextId = 0;
-export function evaluate(socket, expression, timeout = 15000) {
+export function webViewCommand(socket, method, params = {}, timeout = 15000) {
   return new Promise((resolve, reject) => {
     const id = ++nextId;
     const timer = setTimeout(() => {
@@ -39,21 +39,26 @@ export function evaluate(socket, expression, timeout = 15000) {
       if (data.id !== id) return;
       clearTimeout(timer);
       socket.removeEventListener("message", listener);
-      if (data.error || data.result?.exceptionDetails) {
-        reject(new Error(data.result?.result?.description ?? data.error?.message));
+      if (data.error) {
+        reject(new Error(data.error.message));
       } else {
-        resolve(data.result.result.value);
+        resolve(data.result);
       }
     }
     socket.addEventListener("message", listener);
-    socket.send(
-      JSON.stringify({
-        id,
-        method: "Runtime.evaluate",
-        params: { expression, returnByValue: true, awaitPromise: true },
-      }),
-    );
+    socket.send(JSON.stringify({ id, method, params }));
   });
+}
+
+export async function evaluate(socket, expression, timeout = 15000) {
+  const data = await webViewCommand(
+    socket,
+    "Runtime.evaluate",
+    { expression, returnByValue: true, awaitPromise: true },
+    timeout,
+  );
+  if (data.exceptionDetails) throw new Error(data.result?.description);
+  return data.result.value;
 }
 
 export async function invoke(socket, command, args, timeout) {
