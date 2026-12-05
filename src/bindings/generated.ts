@@ -310,6 +310,14 @@ async downloadFile(id: string, url: string, path: string, token: string | null, 
     else return { status: "error", error: e  as any };
 }
 },
+async installReferenceDatabase(id: string, source: string, extraSources: string[] | null, description: string | null, remote: boolean, destination: string, title: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("install_reference_database", { id, source, extraSources, description, remote, destination, title }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async getTournaments(file: string, query: TournamentQuery) : Promise<Result<QueryResponse<Event[]>, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("get_tournaments", { file, query }) };
@@ -334,9 +342,9 @@ async getGames(file: string, query: GameQuery) : Promise<Result<QueryResponse<No
     else return { status: "error", error: e  as any };
 }
 },
-async searchPosition(file: string, query: GameQuery, tabId: string) : Promise<Result<[PositionStats[], NormalizedGame[]], string>> {
+async searchPosition(file: string, query: GameQuery, tabId: string, requestId: string | null, includeGames: boolean | null, background: boolean | null) : Promise<Result<[PositionStats[], NormalizedGame[]], string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("search_position", { file, query, tabId }) };
+    return { status: "ok", data: await TAURI_INVOKE("search_position", { file, query, tabId, requestId, includeGames, background }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -438,13 +446,8 @@ async getGameEngineLogs(gameId: string, color: string) : Promise<Result<EngineLo
     else return { status: "error", error: e  as any };
 }
 },
-async preloadReferenceDb(file: string) : Promise<Result<null, string>> {
-    try {
-    return { status: "ok", data: await TAURI_INVOKE("preload_reference_db", { file }) };
-} catch (e) {
-    if(e instanceof Error) throw e;
-    else return { status: "error", error: e  as any };
-}
+async cancelPositionSearch(requestId: string) : Promise<void> {
+    await TAURI_INVOKE("cancel_position_search", { requestId });
 },
 async getProgress(id: string) : Promise<ProgressItem | null> {
     return await TAURI_INVOKE("get_progress", { id });

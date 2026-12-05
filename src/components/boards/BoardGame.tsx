@@ -367,7 +367,7 @@ function BoardGame() {
         white: state.whitePlayer,
         black: state.blackPlayer,
         event: eventStr,
-        site: "En Croissant",
+        site: "Chessora",
         date: dateStr,
         time: timeStr,
         time_control: undefined,

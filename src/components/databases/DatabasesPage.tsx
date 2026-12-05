@@ -98,7 +98,6 @@ export default function DatabasesPage() {
   const [exportLoading, setExportLoading] = useState(false);
 
   function changeReferenceDatabase(file: string) {
-    commands.clearGames();
     if (file === referenceDatabase) {
       setReferenceDatabase(null);
     } else {

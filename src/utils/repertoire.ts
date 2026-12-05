@@ -1,4 +1,3 @@
-import type { LocalOptions } from "@/components/panels/database/DatabasePanel";
 import { searchPosition } from "./db";
 import { getNodeAtPath, type TreeNode, treeIterator } from "./treeReducer";
 import { TreeStoreState } from "@/state/store/tree";
@@ -23,6 +22,7 @@ export async function computeTreeCoverage(
     dbPath: string,
     minGames: number,
     startPath: number[] = [],
+    search?: { tab: string; signal: AbortSignal },
 ): Promise<{
     coverageMap: Map<string, number>;
     gamesMap: Map<string, number>;
@@ -38,40 +38,31 @@ export async function computeTreeCoverage(
     async function getDbMoves(
         fen: string,
     ): Promise<{ moves: { move: string; games: number }[]; total: number }> {
-        try {
-            const [openings] = await searchPosition(
-                {
-                    path: dbPath,
-                    type: "exact",
-                    fen,
-                    color: "white",
-                    player: null,
-                    result: "any",
-                } as LocalOptions,
-                "coverage-calc",
-            );
+        const [openings] = await searchPosition(
+            {
+                path: dbPath,
+                type: "exact",
+                fen,
+                color: "white",
+                player: null,
+                result: "any",
+            },
+            search?.tab ?? "coverage-calc",
+            { signal: search?.signal, includeGames: false, background: true },
+        );
 
-            const summary = openings.find((op) => op.move === "*");
-            const moves = openings
-                .filter((op) => op.move !== "*")
-                .map((op) => ({
-                    move: op.move,
-                    games: op.white + op.draw + op.black,
-                }));
-
-            const gamesEndingHere = summary ? summary.white + summary.draw + summary.black : 0;
-
-            const gamesContinuing = moves.reduce((acc, m) => acc + m.games, 0);
-
-            const total = gamesEndingHere + gamesContinuing;
-
-            return { moves, total };
-        } catch {
-            return { moves: [], total: 0 };
+        const moves = [];
+        let total = 0;
+        for (const opening of openings) {
+            const games = opening.white + opening.draw + opening.black;
+            total += games;
+            if (opening.move !== "*") moves.push({ move: opening.move, games });
         }
+        return { moves, total };
     }
 
     async function compute(node: TreeNode, path: number[]): Promise<number> {
+        search?.signal.throwIfAborted();
         const pathKey = path.join(",");
 
         if (node.children.length === 0 && fenCoverageCache.has(node.fen)) {
