@@ -10,6 +10,7 @@ assert.equal(process.env.GITHUB_ACTIONS, "true");
 const [stable, candidate, output, recovery] = process.argv.slice(2);
 const fromVersion = process.env.CHESSORA_PRESERVE_FROM ?? "0.15.8";
 const toVersion = process.env.CHESSORA_PRESERVE_TO ?? "0.15.9";
+const verifySearch = process.env.CHESSORA_VERIFY_STABLE_SEARCH === "true";
 const profile = join(process.env.APPDATA, "io.github.rgilbery1234.chessora");
 const source = join(profile, "Preview acceptance");
 const executable = join(process.env.LOCALAPPDATA, "Chessora", "chessora.exe");
@@ -25,6 +26,7 @@ const stored = {
   "board-image": '"wood.jpg"',
   "mantine-color-scheme": "dark",
   "reference-database": JSON.stringify(file),
+  ...(verifySearch && { "coverage-min-games": "1" }),
   "chessora-update-preferences": JSON.stringify({
     automatic: false,
     notify: true,
@@ -71,6 +73,7 @@ async function withInstallation(installer, version, port, test) {
   const app = spawn(executable, [], {
     env: {
       ...process.env,
+      ...(verifySearch && { CHESSORA_PROFILE_SEARCH: "1" }),
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port} --remote-debugging-address=127.0.0.1`,
     },
     stdio: "ignore",
@@ -104,7 +107,10 @@ async function withInstallation(installer, version, port, test) {
 }
 
 mkdirSync(source, { recursive: true });
-writeFileSync(pgn, '[Event "Preserve repertoire"]\n[Result "*"]\n\n1. e4 e5 *\n');
+writeFileSync(
+  pgn,
+  '[Event "Preserve repertoire"]\n[Result "*"]\n\n1. e4 e5' + (verifySearch ? ' 2. Nf3' : '') + ' *\n',
+);
 writeFileSync(sidecar, JSON.stringify({ type: "repertoire", tags: ["Preview acceptance"] }));
 let before;
 let stats;
@@ -145,14 +151,64 @@ await withInstallation(stable, fromVersion, 41786, async (socket) => {
 });
 async function confirmPreservation(socket) {
   assert.deepEqual(await readSettings(socket), stored);
+  if (verifySearch) {
+    await evaluate(socket, "(async()=>{" +
+      "const tauri=window.__TAURI_INTERNALS__; window.preservedSearchSource=null;" +
+      "const handler=tauri.transformCallback(({payload})=>{" +
+      "if (payload[0]==='preview-acceptance') window.preservedSearchSource=payload[1].source; });" +
+      "await tauri.invoke('plugin:event|listen',{event:'search_profile',handler,target:{kind:'Any'}});" +
+      "return true; })()");
+  }
   assert.deepEqual(await search(socket), stats);
+  if (verifySearch) {
+    const searchSource = await until(
+      () => evaluate(socket, "window.preservedSearchSource"),
+      "the database search cache source",
+    );
+    assert.equal(searchSource, "disk", "The prior opening-statistics cache must be reused.");
+  }
   assert.equal(statSync(index).mtimeMs, modified);
   assert.deepEqual(
     tracked.map((path) => readFileSync(path)),
     before,
   );
 }
-await withInstallation(candidate, toVersion, 41787, confirmPreservation);
+async function checkCoverage(socket) {
+  await evaluate(socket, "sessionStorage.clear(); localStorage.setItem('document-dir', " +
+    JSON.stringify(JSON.stringify(source)) + "); location.reload(); true");
+  const click = (selector, name = null) =>
+    until(
+      () => evaluate(socket, "(() => {" +
+        "const items = Array.from(document.querySelectorAll(" + JSON.stringify(selector) + "));" +
+        "const label = " + JSON.stringify(name) + ";" +
+        "const control = items.find(el => el.getClientRects().length && (label === null || el.textContent.trim() === label));" +
+        "if (!control) return false; control.click(); return true; })()"),
+      name ?? selector,
+      25000,
+    );
+  await click('a[href="/files"]');
+  await click("span, p", "Preserve repertoire");
+  await until(
+    () => evaluate(socket, '[...document.querySelectorAll("button")].some(el => el.getClientRects().length && el.textContent.trim() === "e4")'),
+    "the imported repertoire preview",
+  );
+  await click("button:has(.tabler-icon-zoom-check)");
+  await click('[role="tab"]', "Practice");
+  await click('[role="tab"]', "Build");
+  await until(
+    () => evaluate(socket, "(() => {" +
+      "const panel = document.querySelector('#topRight'); if (!panel || panel.innerText.includes('Loading position data...')) return false;" +
+      "const row = [...panel.querySelectorAll('button:has(.mantine-Progress-root)')].find(el=>el.textContent.includes('e4'));" +
+      "const coverage = row?.querySelectorAll('.mantine-Progress-root')[1];" +
+      "return Boolean(coverage?.querySelector('[role=progressbar][aria-valuenow=\"100\"]')); })()"),
+    "the known 100% repertoire coverage",
+    25000,
+  );
+}
+await withInstallation(candidate, toVersion, 41787, async (socket) => {
+  await confirmPreservation(socket);
+  if (verifySearch) await checkCoverage(socket);
+});
 if (recovery === "--recovery") {
   await withInstallation(stable, fromVersion, 41788, confirmPreservation);
 }
@@ -170,6 +226,7 @@ writeFileSync(
       boardPreferences: true,
       updatePreferences: true,
       engineConfiguration: true,
+      ...(verifySearch && { persistentSearchCacheReused: true, coverage: true }),
       ...(recovery === "--recovery" && { recoveryVersion: fromVersion }),
     },
     null,
