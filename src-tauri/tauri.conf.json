@@ -2,11 +2,14 @@
   "bundle": {
     "active": true,
     "category": "BoardGame",
-    "copyright": "",
+    "copyright": "Based on En Croissant by Francisco Salgueiro and contributors",
     "windows": {
       "certificateThumbprint": null,
       "digestAlgorithm": "sha256",
-      "timestampUrl": ""
+      "timestampUrl": "",
+      "nsis": {
+        "installMode": "currentUser"
+      }
     },
     "icon": [
       "icons/32x32.png",
@@ -23,7 +26,7 @@
         "bundleMediaFramework": true
       }
     },
-    "publisher": "Francisco Salgueiro",
+    "publisher": "Chessora",
     "shortDescription": "Ultimate Chess Toolkit",
     "longDescription": "",
     "macOS": {
@@ -34,10 +37,12 @@
       "signingIdentity": "-"
     },
     "resources": {
-      "../sound/": "sound/"
+      "../sound/": "sound/",
+      "../LICENSE": "LICENSE"
     },
     "targets": "all",
-    "createUpdaterArtifacts": "v1Compatible"
+    "createUpdaterArtifacts": false,
+    "licenseFile": "../LICENSE"
   },
   "build": {
     "beforeDevCommand": "pnpm start-vite",
@@ -45,9 +50,10 @@
     "frontendDist": "../dist",
     "devUrl": "http://localhost:1420"
   },
-  "productName": "en-croissant",
-  "mainBinaryName": "en-croissant",
-  "identifier": "org.encroissant.app",
+  "productName": "Chessora",
+  "version": "0.16.1",
+  "mainBinaryName": "chessora",
+  "identifier": "io.github.rgilbery1234.chessora",
   "plugins": {
     "cli": {
       "args": [
@@ -57,19 +63,13 @@
           "takesValue": true
         }
       ]
-    },
-    "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDdGOTBFNjg2MzFGM0RDODUKUldTRjNQTXhodWFRZjc2MTNVeXRONGJkRjdGUXlCeW1MSlZESUczT0U4eE5hKzBmY3M2S0U2L0oK",
-      "endpoints": [
-        "https://www.encroissant.org/updates"
-      ]
     }
   },
   "app": {
     "withGlobalTauri": false,
     "windows": [
       {
-        "title": "En Croissant",
+        "title": "Chessora",
         "visible": false,
         "decorations": true
       }

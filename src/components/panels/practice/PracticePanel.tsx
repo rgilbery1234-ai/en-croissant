@@ -625,7 +625,7 @@ function PracticePanel() {
         </Tabs.Panel>
 
         <Tabs.Panel value="build" style={{ overflow: "hidden" }}>
-          <RepertoireInfo />
+          {tab === "build" && <RepertoireInfo />}
         </Tabs.Panel>
       </Tabs>
 

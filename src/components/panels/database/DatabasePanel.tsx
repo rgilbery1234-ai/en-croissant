@@ -1,5 +1,6 @@
 import {
   Alert,
+  Button,
   Group,
   ScrollArea,
   SegmentedControl,
@@ -28,7 +29,8 @@ import {
   referenceDbAtom,
   sessionsAtom,
 } from "@/state/atoms";
-import { getDatabases, type Opening, searchPosition } from "@/utils/db";
+import { useLocalPositionSearch } from "@/hooks/useLocalPositionSearch";
+import { getDatabases, type Opening } from "@/utils/db";
 import { formatNumber } from "@/utils/format";
 import { convertToNormalized, getLichessGames, getMasterGames } from "@/utils/lichess/api";
 import type { LichessGamesOptions, MasterGamesOptions } from "@/utils/lichess/explorer";
@@ -70,7 +72,7 @@ function sortOpenings(openings: Opening[]) {
   return openings.sort((a, b) => b.black + b.draw + b.white - (a.black + a.draw + a.white));
 }
 
-async function fetchOpening(db: DBType, tab: string) {
+async function fetchOpening(db: Exclude<DBType, { type: "local" }>) {
   return match(db)
     .with({ type: "lch_all" }, async ({ fen, options, token }) => {
       const data = await getLichessGames(fen, options, token);
@@ -94,14 +96,6 @@ async function fetchOpening(db: DBType, tab: string) {
           draw: move.draws,
         })),
         games: await convertToNormalized(data.topGames || data.recentGames || []),
-      };
-    })
-    .with({ type: "local" }, async ({ options }) => {
-      if (!options.path) throw Error("Missing reference database");
-      const positionData = await searchPosition(options, tab);
-      return {
-        openings: sortOpenings(positionData[0]),
-        games: positionData[1],
       };
     })
     .exhaustive();
@@ -163,16 +157,26 @@ function DatabasePanel() {
   const tab = useAtomValue(currentTabAtom);
   const [tabType, setTabType] = useAtom(currentDbTabAtom);
 
-  const {
-    data: openingData,
-    isLoading,
-    error,
-  } = useSWR(
-    tabType !== "options" && !missingExplorerToken ? dbType : null,
-    async (dbType: DBType) => {
-      return fetchOpening(dbType, tab?.value || "");
-    },
+  const searchTab = `${tab?.value ?? ""}:local-db`;
+  const localSearch = useLocalPositionSearch(
+    db === "local" && tabType !== "options" && localOptions.path === referenceDatabase
+      ? localOptions
+      : null,
+    searchTab,
+    tabType === "games",
   );
+  const remoteSearch = useSWR(
+    tabType !== "options" && dbType.type !== "local" && !missingExplorerToken ? dbType : null,
+    fetchOpening,
+  );
+  const openingData =
+    db === "local"
+      ? localSearch.data && {
+          openings: sortOpenings([...localSearch.data[0]]),
+          games: localSearch.data[1],
+        }
+      : remoteSearch.data;
+  const { isLoading, error } = db === "local" ? localSearch : remoteSearch;
 
   const grandTotal = openingData?.openings?.reduce(
     (acc, curr) => acc + curr.black + curr.white + curr.draw,
@@ -197,10 +201,7 @@ function DatabasePanel() {
             <Select
               data={dbSelectData}
               value={referenceDatabase}
-              onChange={async (value) => {
-                await commands.clearGames();
-                setReferenceDatabase(value);
-              }}
+              onChange={setReferenceDatabase}
               placeholder={t("Board.Database.SelectReference")}
               size="sm"
               flex={1}
@@ -218,7 +219,11 @@ function DatabasePanel() {
           </Text>
         )}
       </Group>
-      <DatabaseLoader isLoading={isLoading} tab={tab?.value ?? null} />
+      <DatabaseLoader
+        isLoading={isLoading}
+        tab={searchTab}
+        file={db === "local" ? referenceDatabase : null}
+      />
     </>
   );
 
@@ -248,6 +253,7 @@ function DatabasePanel() {
         <PanelWithError
           value="stats"
           error={error}
+          retry={db === "local" ? localSearch.retry : undefined}
           type={db}
           header={header}
           missingExplorerToken={missingExplorerToken}
@@ -257,6 +263,7 @@ function DatabasePanel() {
         <PanelWithError
           value="games"
           error={error}
+          retry={db === "local" ? localSearch.retry : undefined}
           type={db}
           header={header}
           missingExplorerToken={missingExplorerToken}
@@ -270,6 +277,7 @@ function DatabasePanel() {
         <PanelWithError
           value="options"
           error={error}
+          retry={db === "local" ? localSearch.retry : undefined}
           type={db}
           header={header}
           missingExplorerToken={missingExplorerToken}
@@ -289,7 +297,8 @@ function DatabasePanel() {
 
 function PanelWithError(props: {
   value: string;
-  error: string;
+  error: unknown;
+  retry?: () => void;
   type: string;
   header: React.ReactNode;
   children: React.ReactNode;
@@ -309,8 +318,17 @@ function PanelWithError(props: {
       </Alert>
     );
   }
-  if (props.error && props.type !== "local") {
-    children = <Alert color="red">{props.error.toString()}</Alert>;
+  if (props.error) {
+    children = (
+      <Alert color="red">
+        {String(props.error)}
+        {props.retry && (
+          <Button size="xs" variant="subtle" onClick={props.retry}>
+            {t("Common.Retry", { defaultValue: "Retry" })}
+          </Button>
+        )}
+      </Alert>
+    );
   }
 
   return (

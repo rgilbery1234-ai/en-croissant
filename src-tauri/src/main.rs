@@ -18,12 +18,11 @@ mod progress;
 mod puzzle;
 mod sound;
 
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use chess::{BestMovesPayload, EngineProcess};
 use dashmap::DashMap;
-use db::{DatabaseProgress, GameQuery, NormalizedGame, PositionStats};
+use db::{DatabaseProgress, SearchState};
 use derivative::Derivative;
 use game::GameManager;
 use progress::{clear_progress, get_progress, ProgressEvent, ProgressStore};
@@ -41,9 +40,9 @@ use crate::chess::{
     stop_engine,
 };
 use crate::db::{
-    clear_games, convert_pgn, create_indexes, delete_database, delete_db_game, delete_empty_games,
+    cancel_position_search, clear_games, convert_pgn, create_indexes, delete_database, delete_db_game, delete_empty_games,
     delete_indexes, export_to_pgn, get_player, get_players_game_info, get_tournaments,
-    preload_reference_db, search_position, MmapSearchIndex,
+    search_position,
 };
 use crate::game::{
     abort_game, get_game_engine_logs, get_game_state, make_game_move, resign_game, start_game,
@@ -71,7 +70,6 @@ use crate::{
     },
 };
 use std::sync::atomic::AtomicBool;
-use tokio::sync::Semaphore;
 
 #[derive(Derivative)]
 #[derivative(Default)]
@@ -80,12 +78,7 @@ pub struct AppState {
         String,
         diesel::r2d2::Pool<diesel::r2d2::ConnectionManager<diesel::SqliteConnection>>,
     >,
-    line_cache: DashMap<(GameQuery, PathBuf), (Vec<PositionStats>, Vec<NormalizedGame>)>,
-    db_cache: Mutex<Option<MmapSearchIndex>>,
-    #[derivative(Default(value = "Arc::new(Semaphore::new(2))"))]
-    new_request: Arc<Semaphore>,
-    #[derivative(Default(value = "DashMap::new()"))]
-    search_collisions: DashMap<(GameQuery, PathBuf), Arc<tokio::sync::Mutex<()>>>,
+    database_search: Arc<SearchState>,
     pgn_offsets: DashMap<String, Vec<u64>>,
 
     engine_processes: DashMap<(String, String), Arc<tokio::sync::Mutex<EngineProcess>>>,
@@ -149,10 +142,15 @@ fn main() {
             authenticate,
             write_game,
             download_file,
+            db::install::install_reference_database,
             get_tournaments,
             get_db_info,
             get_games,
             search_position,
+            cancel_position_search,
+            db::opening_index::tasks::opening_index_status,
+            db::opening_index::tasks::start_opening_index,
+            db::opening_index::tasks::stop_opening_index,
             get_players,
             get_puzzle_db_info,
             get_puzzle_themes,
@@ -165,7 +163,6 @@ fn main() {
             resign_game,
             abort_game,
             get_game_engine_logs,
-            preload_reference_db,
             get_progress,
             clear_progress,
             get_sound_server_port
@@ -194,7 +191,7 @@ fn main() {
     let log_targets = [
         TargetKind::Stdout,
         TargetKind::LogDir {
-            file_name: Some(String::from("en-croissant.log")),
+            file_name: Some(String::from("chessora.log")),
         },
     ];
 
@@ -236,15 +233,17 @@ fn main() {
             #[cfg(desktop)]
             app.handle().plugin(tauri_plugin_cli::init())?;
 
-            #[cfg(desktop)]
-            app.handle()
-                .plugin(tauri_plugin_updater::Builder::new().build())?;
+            #[cfg(target_os = "windows")]
+            if app.config().plugins.0.contains_key("updater") {
+                app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
+            }
 
             log::info!("Finished rust initialization");
 
             Ok(())
         })
         .manage(AppState::default())
+        .manage(db::opening_index::tasks::OpeningIndexTasks::default())
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| {

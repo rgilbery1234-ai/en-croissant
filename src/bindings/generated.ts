@@ -310,6 +310,14 @@ async downloadFile(id: string, url: string, path: string, token: string | null, 
     else return { status: "error", error: e  as any };
 }
 },
+async installReferenceDatabase(id: string, source: string, extraSources: string[] | null, description: string | null, remote: boolean, destination: string, title: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("install_reference_database", { id, source, extraSources, description, remote, destination, title }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async getTournaments(file: string, query: TournamentQuery) : Promise<Result<QueryResponse<Event[]>, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("get_tournaments", { file, query }) };
@@ -334,9 +342,33 @@ async getGames(file: string, query: GameQuery) : Promise<Result<QueryResponse<No
     else return { status: "error", error: e  as any };
 }
 },
-async searchPosition(file: string, query: GameQuery, tabId: string) : Promise<Result<[PositionStats[], NormalizedGame[]], string>> {
+async searchPosition(file: string, query: GameQuery, tabId: string, requestId: string | null, includeGames: boolean | null, background: boolean | null, opening: LiveOpeningSearch | null) : Promise<Result<[PositionStats[], NormalizedGame[]], string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("search_position", { file, query, tabId }) };
+    return { status: "ok", data: await TAURI_INVOKE("search_position", { file, query, tabId, requestId, includeGames, background, opening }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async openingIndexStatus(file: string) : Promise<Result<OpeningIndexStatus, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("opening_index_status", { file }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async startOpeningIndex(file: string, depth: number | null, capacity: number | null) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("start_opening_index", { file, depth, capacity }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async stopOpeningIndex(file: string, cancel: boolean) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("stop_opening_index", { file, cancel }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -438,13 +470,8 @@ async getGameEngineLogs(gameId: string, color: string) : Promise<Result<EngineLo
     else return { status: "error", error: e  as any };
 }
 },
-async preloadReferenceDb(file: string) : Promise<Result<null, string>> {
-    try {
-    return { status: "ok", data: await TAURI_INVOKE("preload_reference_db", { file }) };
-} catch (e) {
-    if(e instanceof Error) throw e;
-    else return { status: "error", error: e  as any };
-}
+async cancelPositionSearch(requestId: string) : Promise<void> {
+    await TAURI_INVOKE("cancel_position_search", { requestId });
 },
 async getProgress(id: string) : Promise<ProgressItem | null> {
     return await TAURI_INVOKE("get_progress", { id });
@@ -524,6 +551,9 @@ export type PlayerQuery = { options: QueryOptions<PlayerSort>; name?: string | n
 export type PlayerSort = "id" | "name" | "elo"
 export type PlayersTime = { white: number; black: number; winc: number; binc: number }
 export type PositionQueryJs = { fen: string; type_: string }
+export type LiveOpeningSearch = "learn" | "prefetch_cached" | "prefetch"
+export type OpeningIndexPhase = "missing" | "discovering" | "counting" | "saving" | "stopping" | "paused" | "ready" | "failed"
+export type OpeningIndexStatus = { phase: OpeningIndexPhase; depth: number; capacity: number; processed: number; total: number; positions: number; storage_bytes: number; games_per_second: number | null; remaining_seconds: number | null; error: string | null }
 export type PositionStats = { move: string; white: number; draw: number; black: number }
 export type ProgressEvent = { id: string; progress: number; finished: boolean }
 export type ProgressItem = { id: string; progress: number; finished: boolean }

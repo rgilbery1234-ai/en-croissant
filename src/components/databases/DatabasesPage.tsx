@@ -45,6 +45,7 @@ import ConfirmModal from "../common/ConfirmModal";
 import GenericCard from "../common/GenericCard";
 import OpenFolderButton from "../common/OpenFolderButton";
 import AddDatabase from "./AddDatabase";
+import OpeningIndexControl from "./OpeningIndexControl";
 import { PlayerSearchInput } from "./PlayerSearchInput";
 
 export default function DatabasesPage() {
@@ -98,7 +99,6 @@ export default function DatabasesPage() {
   const [exportLoading, setExportLoading] = useState(false);
 
   function changeReferenceDatabase(file: string) {
-    commands.clearGames();
     if (file === referenceDatabase) {
       setReferenceDatabase(null);
     } else {
@@ -336,6 +336,12 @@ export default function DatabasesPage() {
                       indexed={selectedDatabase.indexed}
                       file={selectedDatabase.file}
                       setDatabases={mutate}
+                    />
+
+                    <OpeningIndexControl
+                      key={selectedDatabase.file}
+                      file={selectedDatabase.file}
+                      gameCount={selectedDatabase.game_count}
                     />
 
                     <Divider variant="dashed" label={t("Common.Data")} />

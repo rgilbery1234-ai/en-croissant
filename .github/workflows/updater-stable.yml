@@ -1,0 +1,163 @@
+name: Chessora signed Stable release draft
+on:
+  push:
+    tags: ['chessora-v*', 'chessora-check-v*']
+permissions:
+  contents: read
+concurrency:
+  group: chessora-stable-release
+  cancel-in-progress: false
+jobs:
+  draft:
+    if: >-
+      github.repository == 'rgilbery1234-ai/en-croissant' &&
+      startsWith(github.ref, 'refs/tags/chessora-v') &&
+      !contains(github.ref_name, '-channel.') &&
+      vars.CHESSORA_STABLE_RELEASES_ENABLED == 'true' &&
+      vars.CHESSORA_UPDATER_PUBLIC_KEY != ''
+    environment: chessora-stable
+    permissions:
+      contents: write
+    runs-on: windows-2022
+    timeout-minutes: 90
+    env:
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: "false"
+      VITE_CHESSORA_UPDATE_CHANNEL: stable
+      CHESSORA_UPDATER_PUBLIC_KEY: ${{ vars.CHESSORA_UPDATER_PUBLIC_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check out the approved annotated release tag
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($env:GITHUB_REF_NAME -notmatch '^(chessora-v(\d+\.\d+\.\d+))(?:-build\.\d+)?$') {
+            throw 'Expected a version tag or a release workflow retry tag.'
+          }
+          $tag = $Matches[1]
+          $version = $Matches[2]
+          if ([version]$version -le [version]'0.15.6') { throw 'Stable must supersede the edition test installers.' }
+          # Actions checkout can place a lightweight local ref at the trigger tag.
+          $verifiedRef = "refs/chessora-release/$tag"
+          git fetch --no-tags origin "refs/tags/${tag}:${verifiedRef}"
+          if ((git cat-file -t $verifiedRef) -ne 'tag') { throw 'An annotated version tag is required.' }
+          $commit = git rev-parse "${verifiedRef}^{commit}"
+          $baseline = git ls-remote origin refs/heads/chessora/animation-edition
+          if (($baseline -split '\s+')[0] -ne $commit) {
+            throw 'The version tag must point to the current reviewed Chessora baseline.'
+          }
+          $tags = git ls-remote --tags origin 'refs/tags/chessora-v*'
+          foreach ($line in $tags) {
+            if ($line -match 'refs/tags/chessora-v(\d+\.\d+\.\d+)(\^\{\})?$' -and [version]$Matches[1] -gt [version]$version) {
+              throw 'Release version must exceed all previous Chessora Stable tags.'
+            }
+          }
+          git checkout --detach $commit
+          if ((node scripts/updater-release.mjs version) -ne $version) {
+            throw 'The package version must match the approved release tag.'
+          }
+          git for-each-ref --format="%(contents)" $verifiedRef | Set-Content "$env:RUNNER_TEMP/chessora-release-notes.txt"
+          "CHESSORA_VERSION=$version" >> $env:GITHUB_ENV
+          "CHESSORA_TAG=$tag" >> $env:GITHUB_ENV
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.32.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: ./src-tauri -> target
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint:ci
+      - run: pnpm test
+      - run: ./scripts/prepare-database-tools.ps1
+      - name: Build and sign the NSIS installer
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if (-not $env:TAURI_SIGNING_PRIVATE_KEY -or -not $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD) {
+            throw 'Configure both signing secrets before running Stable releases.'
+          }
+          node scripts/updater-release.mjs configure stable signed
+          pnpm tauri build --target x86_64-pc-windows-msvc --bundles nsis --config .chessora-updater-config.json -- --locked
+      - name: Run all Windows Rust regression tests
+        run: cargo test --locked --release --target x86_64-pc-windows-msvc --manifest-path src-tauri/Cargo.toml
+      - name: Validate the signed 0.15.9 installer and recovery on Windows
+        if: env.CHESSORA_VERSION == '0.15.9'
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $recovery = Join-Path $env:RUNNER_TEMP 'Chessora_0.15.8_x64-setup.exe'
+          curl.exe -fsSL --retry 3 -o $recovery https://github.com/rgilbery1234-ai/en-croissant/releases/download/chessora-v0.15.8/Chessora_0.15.8_x64-setup.exe
+          if ((Get-FileHash $recovery -Algorithm SHA256).Hash -ne 'a6bcf5ccbefbbb94f58d37835bf003e44551e6023a8b8d774dcfd89e73df5b4d') {
+            throw 'Stable recovery installer checksum mismatch.'
+          }
+          $installer = 'src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/Chessora_0.15.9_x64-setup.exe'
+          node scripts/test-preserve-stable-profile-windows.mjs $recovery $installer stable-verification --recovery
+      - uses: actions/upload-artifact@v4
+        if: env.CHESSORA_VERSION == '0.15.9'
+        with:
+          name: stable-installer-and-recovery-verification
+          path: stable-verification/
+          if-no-files-found: error
+      - name: Validate index preservation, expansion and recovery on Windows
+        if: env.CHESSORA_VERSION == '0.16.1'
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $installer = 'src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/Chessora_0.16.1_x64-setup.exe'
+          node scripts/test-stable-updater-windows.mjs $installer 0.16.0
+      - name: Verify and upload release draft
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $name = "Chessora_${env:CHESSORA_VERSION}_x64-setup.exe"
+          $installer = "src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/$name"
+          New-Item -ItemType Directory -Path stable-release
+          Copy-Item $installer, "$installer.sig", LICENSE, docs/RELEASING.md, docs/THIRD-PARTY.md, docs/EDITION.md stable-release
+          git archive --format=zip --output=stable-release/Chessora-source.zip HEAD
+          git rev-parse HEAD | Set-Content stable-release/SOURCE-COMMIT.txt
+          $env:CHESSORA_UPDATER_PUBLIC_KEY | Set-Content stable-release/UPDATER-PUBLIC-KEY.txt
+          Copy-Item "$env:RUNNER_TEMP/chessora-release-notes.txt" stable-release/RELEASE-NOTES.md
+          node scripts/updater-release.mjs manifest stable $env:CHESSORA_TAG "stable-release/$name" stable-release/RELEASE-NOTES.md stable-release/latest.json
+          Get-ChildItem stable-release -File | ForEach-Object {
+            "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash)  $($_.Name)"
+          } | Set-Content stable-release/SHA256SUMS.txt
+          $files = @(Get-ChildItem stable-release -File)
+          gh release create $env:CHESSORA_TAG @($files.FullName) --verify-tag --draft --title "Chessora $env:CHESSORA_VERSION" --notes-file stable-release/RELEASE-NOTES.md
+          $remote = gh release view $env:CHESSORA_TAG --json isDraft,assets | ConvertFrom-Json
+          if (-not $remote.isDraft) { throw 'Release must remain a draft.' }
+          foreach ($file in $files) {
+            if (-not ($remote.assets | Where-Object { $_.name -eq $file.Name -and $_.size -eq $file.Length })) {
+              throw "Release asset is missing or incomplete: $($file.Name)"
+            }
+          }
+
+  verify:
+    if: >-
+      github.repository == 'rgilbery1234-ai/en-croissant' &&
+      startsWith(github.ref, 'refs/tags/chessora-check-v')
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Verify the installed Stable updater against GitHub Releases
+        run: node scripts/test-stable-updater-windows.mjs
