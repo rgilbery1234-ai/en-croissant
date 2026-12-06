@@ -37,7 +37,7 @@ use crate::{
 
 use super::{
     opening_index::{self, tasks::OpeningIndexTasks, Outcome},
-    search_cache::{DiskSearchCache, SearchCache, SearchKey, SearchSummary},
+    search_cache::{DiskSearchCache, LearnedSearchCache, SearchCache, SearchKey, SearchSummary},
     GameQuery,
 };
 
@@ -402,6 +402,7 @@ pub(crate) struct SearchState {
     requests: Mutex<Requests>,
     cache: Mutex<SearchCache>,
     disk: OnceLock<Option<Mutex<DiskSearchCache>>>,
+    learned: OnceLock<Option<LearnedSearchCache>>,
 }
 
 impl Default for SearchState {
@@ -415,6 +416,7 @@ impl Default for SearchState {
             requests: Mutex::default(),
             cache: Mutex::default(),
             disk: OnceLock::new(),
+            learned: OnceLock::new(),
         }
     }
 }
@@ -462,6 +464,19 @@ impl SearchState {
                 DiskSearchCache::open(&directory.join("opening-statistics-v1.sqlite"))
                     .ok()
                     .map(Mutex::new)
+            })
+            .as_ref()
+    }
+
+    fn learned_cache(&self, app: &tauri::AppHandle) -> Option<&LearnedSearchCache> {
+        self.learned
+            .get_or_init(|| {
+                let file = app
+                    .path()
+                    .app_cache_dir()
+                    .ok()?
+                    .join("repertoire-statistics-v1.sqlite");
+                LearnedSearchCache::new(file, opening_index::tasks::lower_priority).ok()
             })
             .as_ref()
     }
@@ -681,6 +696,7 @@ impl Matches {
                     .map(|Reverse((_, id))| id)
                     .collect()
             }),
+            opening_indexed: false,
         }
     }
 }
@@ -964,16 +980,21 @@ pub async fn search_position(
         {
             profile.source = "opening-index";
             Some(Arc::new(summary))
+        } else if let Some(learned) = exact_opening
+            .then(|| state.database_search.learned_cache(&app))
+            .flatten()
+            .and_then(|cache| cache.get(&key))
+        {
+            profile.source = "repertoire-index";
+            Some(Arc::new(learned))
         } else {
             state.database_search.disk_cache(&app).and_then(|cache| {
-                let cache = cache.lock().unwrap();
-                if !samples {
-                    if let Some(learned) = cache.learned(&key) {
-                        profile.source = "repertoire-index";
-                        return Some(Arc::new(learned));
-                    }
-                }
-                cache.get(&key, samples).map(|cached| {
+                let cached = if speculative {
+                    cache.try_lock().ok()?.peek(&key, samples)
+                } else {
+                    cache.lock().unwrap().get(&key, samples)
+                };
+                cached.map(|cached| {
                     profile.source = "disk";
                     Arc::new(cached)
                 })
@@ -1100,7 +1121,7 @@ pub async fn search_position(
                 }
                 cancellation.check()?;
                 speculation_allowed()?;
-                if !learn {
+                if !learn && !speculative {
                     if let Some(cache) = state.database_search.disk_cache(&app) {
                         cache.lock().unwrap().insert(&key, &summary);
                     }
@@ -1108,10 +1129,10 @@ pub async fn search_position(
                 summary
             }
         };
-        if learn && profile.source != "opening-index" && profile.source != "repertoire-index" {
+        if learn && !summary.opening_indexed {
             cancellation.check()?;
-            if let Some(cache) = state.database_search.disk_cache(&app) {
-                cache.lock().unwrap().remember(&key, &summary);
+            if let Some(cache) = state.database_search.learned_cache(&app) {
+                cache.remember(key.clone(), Arc::clone(&summary));
             }
         }
         state

@@ -1,15 +1,17 @@
 use std::{
     collections::VecDeque,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{mpsc, Arc, Mutex},
+    thread,
+    time::Duration,
 };
 
-use rusqlite::{limits::Limit, params, Connection, OptionalExtension};
+use rusqlite::{limits::Limit, params, Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use super::{search::PositionStats, search_index::DatabaseStamp, GameQuery};
 
-#[derive(PartialEq, Eq, Serialize)]
+#[derive(Clone, PartialEq, Eq, Serialize)]
 pub(super) struct SearchKey {
     file: PathBuf,
     stamp: DatabaseStamp,
@@ -53,6 +55,8 @@ impl SearchKey {
 pub(super) struct SearchSummary {
     pub(super) openings: Vec<PositionStats>,
     pub(super) ids: Option<Vec<i32>>,
+    #[serde(skip)]
+    pub(super) opening_indexed: bool,
 }
 
 #[derive(Default)]
@@ -122,7 +126,6 @@ pub(super) struct DiskSearchCache(Connection);
 impl DiskSearchCache {
     const MAX_ROW: usize = 64 * 1024;
     const MAX_RESULTS: i64 = 2048;
-    const MAX_LEARNED: i64 = 32_768;
 
     pub(super) fn open(path: &Path) -> rusqlite::Result<Self> {
         let db = Connection::open(path)?;
@@ -132,14 +135,9 @@ impl DiskSearchCache {
         // for all reference databases, including old stamps and filtered searches.
         db.execute_batch(
             "PRAGMA page_size = 4096;
-             PRAGMA max_page_count = 24576;
+             PRAGMA max_page_count = 4096;
              PRAGMA cache_size = -512;
              CREATE TABLE IF NOT EXISTS results (
-                 sequence INTEGER PRIMARY KEY,
-                 key TEXT NOT NULL UNIQUE,
-                 summary BLOB NOT NULL
-             );
-             CREATE TABLE IF NOT EXISTS learned (
                  sequence INTEGER PRIMARY KEY,
                  key TEXT NOT NULL UNIQUE,
                  summary BLOB NOT NULL
@@ -148,65 +146,15 @@ impl DiskSearchCache {
         Ok(Self(db))
     }
 
-    pub(super) fn learned(&self, key: &SearchKey) -> Option<SearchSummary> {
-        let key = serde_json::to_string(key).ok()?;
-        let result: Vec<u8> = self
-            .0
-            .query_row(
-                "SELECT summary FROM learned WHERE key=? AND length(summary)<=?",
-                params![key, Self::MAX_ROW],
-                |row| row.get(0),
-            )
-            .ok()?;
-        serde_json::from_slice(&result).ok()
-    }
-
-    pub(super) fn remember(&mut self, key: &SearchKey, summary: &SearchSummary) {
-        let Ok(key) = serde_json::to_string(key) else {
-            return;
-        };
-        // Live indexing stores statistics, including verified empty results.
-        // Any decoded game references belong only in the ordinary search cache.
-        let stats = SearchSummary {
-            openings: summary.openings.clone(),
-            ids: None,
-        };
-        let Ok(payload) = serde_json::to_vec(&stats) else {
-            return;
-        };
-        if key.len() + payload.len() > Self::MAX_ROW {
-            return;
-        }
-        let mut insert = || -> rusqlite::Result<()> {
-            let tx = self.0.transaction()?;
-            if tx.execute(
-                "INSERT INTO learned(key, summary) VALUES(?, ?) ON CONFLICT(key) DO NOTHING",
-                params![key, payload],
-            )? != 0
-            {
-                tx.execute(
-                    "DELETE FROM learned WHERE sequence <= (
-                        SELECT sequence FROM learned ORDER BY sequence DESC LIMIT 1 OFFSET ?
-                    )",
-                    [Self::MAX_LEARNED],
-                )?;
-            }
-            tx.commit()
-        };
-        if matches!(insert(), Err(rusqlite::Error::SqliteFailure(error, _))
-            if error.code == rusqlite::ErrorCode::DiskFull)
-        {
-            let _ = self.0.execute_batch(
-                "DELETE FROM learned WHERE sequence IN (SELECT sequence FROM learned ORDER BY sequence LIMIT 512);",
-            );
-            let _ = self.0.execute(
-                "INSERT INTO learned(key, summary) VALUES(?, ?) ON CONFLICT(key) DO NOTHING",
-                params![key, payload],
-            );
-        }
-    }
-
     pub(super) fn get(&self, key: &SearchKey, samples: bool) -> Option<SearchSummary> {
+        self.lookup(key, samples, true)
+    }
+
+    pub(super) fn peek(&self, key: &SearchKey, samples: bool) -> Option<SearchSummary> {
+        self.lookup(key, samples, false)
+    }
+
+    fn lookup(&self, key: &SearchKey, samples: bool, touch: bool) -> Option<SearchSummary> {
         let key = serde_json::to_string(key).ok()?;
         let summary: Option<Vec<u8>> = self
             .0
@@ -222,10 +170,12 @@ impl DiskSearchCache {
             return None;
         }
         // Only disk hits reach here; repeat in-memory hits cause no disk writes.
-        let _ = self.0.execute(
-            "UPDATE results SET sequence = (SELECT MAX(sequence) + 1 FROM results) WHERE key = ?",
-            [&key],
-        );
+        if touch {
+            let _ = self.0.execute(
+                "UPDATE results SET sequence = (SELECT MAX(sequence) + 1 FROM results) WHERE key = ?",
+                [&key],
+            );
+        }
         Some(summary)
     }
 
@@ -267,6 +217,137 @@ impl DiskSearchCache {
     }
 }
 
+// Keep durable repertoire writes off the foreground search path. The cache is
+// shared by repertoires, and missed queue entries can be recorded on a later visit.
+pub(super) struct LearnedSearchCache {
+    file: PathBuf,
+    reader: Mutex<Option<Connection>>,
+    pending: mpsc::SyncSender<(SearchKey, Arc<SearchSummary>)>,
+}
+
+impl LearnedSearchCache {
+    const MAX_ROW: usize = 64 * 1024;
+    const MAX_RESULTS: i64 = 32_768;
+
+    pub(super) fn new(file: PathBuf, lower_priority: fn()) -> std::io::Result<Self> {
+        let (pending, receiver) = mpsc::sync_channel(128);
+        let database = file.clone();
+        thread::Builder::new()
+            .name("repertoire-statistics".into())
+            .spawn(move || {
+                lower_priority();
+                if let Err(error) = Self::write(&database, receiver) {
+                    log::debug!("Could not persist repertoire statistics: {error}");
+                }
+            })?;
+        Ok(Self {
+            file,
+            reader: Mutex::new(None),
+            pending,
+        })
+    }
+
+    pub(super) fn get(&self, key: &SearchKey) -> Option<SearchSummary> {
+        let mut reader = self.reader.try_lock().ok()?;
+        if reader.is_none() {
+            let db =
+                Connection::open_with_flags(&self.file, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+            db.busy_timeout(Duration::ZERO).ok()?;
+            db.set_limit(Limit::SQLITE_LIMIT_LENGTH, 2 * Self::MAX_ROW as i32);
+            db.execute_batch("PRAGMA cache_size=-512; PRAGMA mmap_size=0;")
+                .ok()?;
+            *reader = Some(db);
+        }
+        let key = serde_json::to_string(key).ok()?;
+        let payload: Vec<u8> = reader
+            .as_ref()?
+            .query_row(
+                "SELECT stats FROM learned WHERE key=? AND length(stats)<=?",
+                params![key, Self::MAX_ROW],
+                |row| row.get(0),
+            )
+            .ok()?;
+        Some(SearchSummary {
+            openings: serde_json::from_slice(&payload).ok()?,
+            ids: None,
+            opening_indexed: true,
+        })
+    }
+
+    pub(super) fn remember(&self, key: SearchKey, summary: Arc<SearchSummary>) {
+        let _ = self.pending.try_send((key, summary));
+    }
+
+    fn write(
+        file: &Path,
+        pending: mpsc::Receiver<(SearchKey, Arc<SearchSummary>)>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Ok(first) = pending.recv() else {
+            return Ok(());
+        };
+        let mut first = Some(first);
+        if let Some(parent) = file.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut db = Connection::open(file)?;
+        db.busy_timeout(Duration::from_millis(250))?;
+        db.set_limit(Limit::SQLITE_LIMIT_LENGTH, 2 * Self::MAX_ROW as i32);
+        db.execute_batch(
+            "PRAGMA page_size=4096;
+             PRAGMA journal_mode=WAL;
+             PRAGMA synchronous=NORMAL;
+             PRAGMA wal_autocheckpoint=128;
+             PRAGMA journal_size_limit=2097152;
+             PRAGMA max_page_count=16384;
+             PRAGMA cache_size=-512;
+             CREATE TABLE IF NOT EXISTS learned (
+                 sequence INTEGER PRIMARY KEY,
+                 key TEXT NOT NULL UNIQUE,
+                 stats BLOB NOT NULL
+             );",
+        )?;
+        while let Some(first) = first.take().or_else(|| pending.recv().ok()) {
+            let batch: Vec<_> = std::iter::once(first)
+                .chain(pending.try_iter().take(31))
+                .filter_map(|(key, summary)| {
+                    let key = serde_json::to_string(&key).ok()?;
+                    let stats = serde_json::to_vec(&summary.openings).ok()?;
+                    (key.len() + stats.len() <= Self::MAX_ROW).then_some((key, stats))
+                })
+                .collect();
+            let mut insert = || -> rusqlite::Result<()> {
+                let tx = db.transaction()?;
+                {
+                    let mut put = tx.prepare(
+                        "INSERT INTO learned (key, stats) VALUES (?, ?) ON CONFLICT(key) DO NOTHING",
+                    )?;
+                    for (key, stats) in &batch {
+                        put.execute(params![key, stats])?;
+                    }
+                }
+                tx.execute(
+                    "DELETE FROM learned WHERE sequence <= (
+                        SELECT sequence FROM learned ORDER BY sequence DESC LIMIT 1 OFFSET ?
+                    )",
+                    [Self::MAX_RESULTS],
+                )?;
+                tx.commit()
+            };
+            // If unusually large summaries fill the page budget, free some pages
+            // and let later searches refill the cache naturally.
+            if matches!(insert(), Err(rusqlite::Error::SqliteFailure(error, _))
+                if error.code == rusqlite::ErrorCode::DiskFull)
+            {
+                let _ = db.execute(
+                    "DELETE FROM learned WHERE sequence IN (SELECT sequence FROM learned ORDER BY sequence LIMIT 512)",
+                    [],
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -297,7 +378,7 @@ mod tests {
                         draw: 0,
                         black: 0,
                     }],
-                    ids: None,
+                    ..Default::default()
                 },
             );
         }
@@ -366,14 +447,27 @@ mod tests {
             )
         };
         let before = key();
+        let wait_for_result = |cache: &LearnedSearchCache| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            loop {
+                if let Some(summary) = cache.get(&before) {
+                    return summary;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "The idle writer did not persist the result."
+                );
+                thread::sleep(Duration::from_millis(10));
+            }
+        };
         {
-            let mut cache = DiskSearchCache::open(&cache_path).unwrap();
-            cache.remember(&before, &SearchSummary::default());
-            assert!(cache.get(&before, false).is_none());
+            let cache = LearnedSearchCache::new(cache_path.clone(), || {}).unwrap();
+            cache.remember(before.clone(), Arc::new(SearchSummary::default()));
+            assert!(wait_for_result(&cache).openings.is_empty());
         }
-        let cache = DiskSearchCache::open(&cache_path).unwrap();
-        assert!(cache.learned(&before).unwrap().openings.is_empty());
+        let cache = LearnedSearchCache::new(cache_path, || {}).unwrap();
+        assert!(wait_for_result(&cache).openings.is_empty());
         std::fs::write(&file, "new database stamp").unwrap();
-        assert!(cache.learned(&key()).is_none());
+        assert!(cache.get(&key()).is_none());
     }
 }
