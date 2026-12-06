@@ -111,6 +111,13 @@ jobs:
           name: stable-installer-and-recovery-verification
           path: stable-verification/
           if-no-files-found: error
+      - name: Validate index preservation, expansion and recovery on Windows
+        if: env.CHESSORA_VERSION == '0.16.1'
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $installer = 'src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/Chessora_0.16.1_x64-setup.exe'
+          node scripts/test-stable-updater-windows.mjs $installer 0.16.0
       - name: Verify and upload release draft
         shell: pwsh
         env:
