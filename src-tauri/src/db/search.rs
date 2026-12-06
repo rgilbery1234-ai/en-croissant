@@ -887,6 +887,7 @@ fn opening_summary(
         Ok(openings) => openings.map(|openings| SearchSummary {
             openings,
             ids: None,
+            opening_indexed: true,
         }),
         Err(error) => {
             log::debug!("Opening index unavailable for this search: {error}");
