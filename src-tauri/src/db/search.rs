@@ -991,6 +991,9 @@ pub async fn search_position(
             state.database_search.disk_cache(&app).and_then(|cache| {
                 let cached = if speculative {
                     cache.try_lock().ok()?.peek(&key, samples)
+                } else if learn {
+                    // Promote previously cached exact results through the idle writer.
+                    cache.lock().unwrap().peek(&key, samples)
                 } else {
                     cache.lock().unwrap().get(&key, samples)
                 };

@@ -465,8 +465,12 @@ mod tests {
             cache.remember(before.clone(), Arc::new(SearchSummary::default()));
             assert!(wait_for_result(&cache).openings.is_empty());
         }
-        let cache = LearnedSearchCache::new(cache_path, || {}).unwrap();
+        let cache = LearnedSearchCache::new(cache_path.clone(), || {}).unwrap();
         assert!(wait_for_result(&cache).openings.is_empty());
+        let writer = Connection::open(cache_path).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert!(cache.get(&before).unwrap().openings.is_empty());
+        writer.execute_batch("COMMIT").unwrap();
         std::fs::write(&file, "new database stamp").unwrap();
         assert!(cache.get(&key()).is_none());
     }
