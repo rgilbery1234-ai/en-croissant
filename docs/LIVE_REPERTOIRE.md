@@ -36,3 +36,19 @@ A separate read-only Gigabase replay found 43 of the 44 unique positions in the 
 These counts isolate shared discovery. Native measurements separately include the time to visible statistics, foreground scan fallbacks, prefetch and cache reuse. [Discovery benchmark method](EXPANDED_OPENING_INDEX.md)
 
 The Linux smoke test used 4,000 actual Gigabase games. Each capacity retained the same 181,861 eligible keys on that sample. A v0.16.0-format sidecar was reopened with its original bytes intact. The standalone database tests passed, including checkpoint resumption, cross-shard ranking and persistence of verified zero results.
+
+### Native Windows regression fixture
+
+The corrected candidate passed 46 frontend and 45 Rust tests. The 120-game fixture used four logical CPUs on an AMD EPYC 9V74 runner and the 8 GiB application process-tree limit.
+
+| 45 moves entered from scratch  | Chessora v0.16.0 | Chessora v0.16.1 candidate |
+| ------------------------------ | ---------------: | -------------------------: |
+| Median visible statistics      |          35.3 ms |                    35.4 ms |
+| p95 visible statistics         |          55.5 ms |                    46.4 ms |
+| Worst visible statistics       |         413.5 ms |                    53.0 ms |
+| Statistics visible under 50 ms |               39 |                         44 |
+| p95 board update               |          24.2 ms |                    19.7 ms |
+| Worst board update             |         368.3 ms |                    31.3 ms |
+| Peak process-tree working set  |          702 MiB |                    691 MiB |
+
+The candidate served 41 first visits from memory after a prior prefetch. The deliberate speculative miss during Stockfish never opened a scan. The exact count comparisons passed. A separate repertoire created after restart reused the verified zero result and displayed it in 35.4 ms. All capacities completed on the fixture. The first candidate had stalled on synchronous SQLite writes, including 1.57 s on one memory hit. The corrected native run had a maximum backend response of 3.18 ms. [Corrected native measurements](https://github.com/rgilbery1234-ai/en-croissant/actions/runs/47586372667/artifacts/15960848517)
