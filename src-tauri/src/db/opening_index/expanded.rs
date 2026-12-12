@@ -8,7 +8,7 @@ use std::{
 
 use rusqlite::Connection;
 
-use super::{read_discovery_games, store, Game, PositionKey, Sample};
+use super::{position::key_hash, read_discovery_games, store, Game, PositionKey, Sample};
 
 const SHARDS: usize = 256;
 const BUFFER_KEYS: usize = 131_072;
@@ -20,16 +20,6 @@ fn allocation(error: impl std::fmt::Display) -> io::Error {
     io::Error::other(format!(
         "Opening index could not allocate its bounded workspace: {error}"
     ))
-}
-
-// The hash only routes and accelerates lookup. Candidates always compare their full key.
-fn key_hash(key: &PositionKey) -> u64 {
-    let mut hash = 0x9e37_79b9_7f4a_7c15;
-    for word in key.chunks_exact(8) {
-        hash ^= u64::from_le_bytes(word.try_into().unwrap());
-        hash = hash.rotate_left(25).wrapping_mul(0x9ddf_ea08_eb38_2d69);
-    }
-    super::mix(hash ^ u64::from(key[40]))
 }
 
 pub(super) struct KeySlots<'a> {

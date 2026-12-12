@@ -16,13 +16,15 @@ import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { makeSquare } from "chessops";
 import { Chess } from "chessops/chess";
-import { makeFen } from "chessops/fen";
+import { makeFen, parseFen } from "chessops/fen";
+import { parsePgn } from "chessops/pgn";
 import { makeSan, parseSan } from "chessops/san";
 import { connect, evaluate, invoke, until, webViewCommand } from "./windows-webview.mjs";
 
 assert.equal(process.platform, "win32");
 assert.equal(process.env.GITHUB_ACTIONS, "true");
-const [baseline, candidate, dataset, out] = process.argv.slice(2);
+const [baseline, candidate, dataset, out, mode] = process.argv.slice(2);
+const novelty = mode === "novelty";
 assert.ok(["fixture", "gigabase"].includes(dataset));
 const output = resolve(out);
 const work = join(process.env.RUNNER_TEMP, "Live repertoire test");
@@ -32,13 +34,25 @@ const enginePath = process.env.LIVE_BENCH_ENGINE;
 const numGames = dataset === "fixture" ? 120 : 10_235_596;
 const ruy = "e4 e5 Nf3 Nc6 Bb5 a6 Ba4 Nf6 d3 b5 Bb3 Be7 a4 Rb8 Nc3 d6 h3 O-O axb5 axb5";
 const open = "e4 c5 Nf3 d6 d4 cxd4 Nxd4 Nf6 Nc3 a6 Be3 e5 Nb3 Be6 f3 Be7 Qd2 O-O g4 b5";
-const flank = "h4 a5 Rh3 Ra6 e3";
+const flank = novelty
+  ? "h4 a5 Rh3 Ra6 e3 h5 b3 a4 bxa4 Rhh6 g3 g6 Ba3 b5 axb5 c6"
+  : "h4 a5 Rh3 Ra6 e3";
 const lines = [ruy, open, flank];
-const report = { dataset, numGames, runs: {}, indexes: {}, preparation: {} };
+const report = {
+  dataset,
+  numGames,
+  runs: {},
+  indexes: {},
+  preparation: {},
+  ...(novelty && { filter: {}, rare: {} }),
+};
 mkdirSync(output, { recursive: true });
 mkdirSync(work, { recursive: true });
 const save = () =>
-  writeFileSync(join(output, "live-repertoire.json"), JSON.stringify(report, null, 2));
+  writeFileSync(
+    join(output, novelty ? "novelty.json" : "live-repertoire.json"),
+    JSON.stringify(report, null, 2),
+  );
 const mib = (bytes) => bytes / 2 ** 20;
 save();
 
@@ -158,13 +172,14 @@ const db = join(work, "baseline.db3");
 const other = join(work, "candidate.db3");
 const index = (file) => file.replace(/\.db3$/, ".ecsi");
 const sidecar = (file) => file + ".openings.sqlite3";
+const filterFile = (file) => file + ".novelty.bloom";
 const fileHash = "982242d86f16e72eb6bbf5fdf4ec3dc969615fde765b18935df82b15ae8be91a";
 const source = join(work, dataset === "fixture" ? "seed.pgn" : "Lumbra.duckdb");
 if (dataset === "fixture") {
   writeFileSync(
     source,
     Array.from({ length: numGames }, (_, i) => {
-      const line = i < 65 ? ruy : i < 108 ? open : flank.slice(0, flank.lastIndexOf(" "));
+      const line = i < 65 ? ruy : i < 108 ? open : "h4 a5 Rh3 Ra6";
       const moves = line.split(" ").map((san, ply) => (ply % 2 ? san : `${ply / 2 + 1}. ${san}`));
       const result = i % 2 ? "1-0" : "0-1";
       return `[Event "Database game ${i}"]\n[White "W${i}"]\n[Black "B${i}"]\n[Result "${result}"]\n\n${moves.join(" ")} ${result}\n\n`;
@@ -251,6 +266,108 @@ async function build(socket, file, capacity, samples) {
   } finally {
     clearInterval(freeSpace);
   }
+}
+
+async function buildNovelty(socket, file, samples) {
+  const status = () => invoke(socket, "novelty_filter_status", { file });
+  assert.equal((await status()).phase, "missing");
+  const started = Date.now();
+  const free = () => {
+    const fs = statfsSync(work);
+    return fs.bavail * fs.bsize;
+  };
+  const initialFree = free();
+  let low = initialFree;
+  let lastReport = 0;
+  let peakWork = 0;
+  const disk = setInterval(() => {
+    low = Math.min(low, free());
+    try {
+      peakWork = Math.max(peakWork, statSync(file + ".novelty.partial").size);
+    } catch {
+      /* sealed */
+    }
+  }, 500);
+  try {
+    await invoke(socket, "start_novelty_filter", { file });
+    const built = await until(
+      async () => {
+        const value = await status();
+        if (Date.now() - lastReport > 60_000) {
+          console.log("Novelty filter", value.phase, value.processed, "/", value.total);
+          lastReport = Date.now();
+        }
+        return ["ready", "failed"].includes(value.phase) && value;
+      },
+      "full-game novelty filter",
+      110 * 60_000,
+    );
+    const durationMs = Date.now() - started;
+    assert.equal(built.phase, "ready", built.error);
+    assert.equal(built.processed, numGames);
+    assert.ok(built.positions >= numGames);
+    assert.equal(statSync(filterFile(file)).size, built.storage_bytes);
+    assert.equal(existsSync(file + ".novelty.partial"), false);
+    await sleep(280);
+    report.filter = {
+      ...built,
+      durationMs,
+      peakWorkBytes: Math.max(peakWork, built.storage_bytes),
+      peakAdditionalDiskMiB: mib(Math.max(initialFree - low, built.storage_bytes)),
+      ...resourceUsage(samples, started, Date.now()),
+    };
+    console.log("Completed novelty filter", report.filter);
+    save();
+  } finally {
+    clearInterval(disk);
+  }
+}
+
+async function deepPositions(socket, file) {
+  if (dataset !== "gigabase") return [];
+  const query = {
+    options: { skipCount: true, page: 1, pageSize: 30, sort: "ply_count", direction: "desc" },
+  };
+  const games = await invoke(socket, "get_games", { file, query }, 120_000);
+  const positions = [];
+  for (const game of games.data) {
+    const board = Chess.fromSetup(parseFen(game.fen).unwrap()).unwrap();
+    const pgn = parsePgn(game.moves)[0];
+    let ply = 0;
+    for (const { san } of pgn.moves.mainline()) {
+      const move = parseSan(board, san);
+      if (!move) break;
+      board.play(move);
+      if (++ply === 74 || ply === 105) positions.push({ fen: makeFen(board.toSetup()), ply });
+    }
+    if (positions.length >= 8) break;
+  }
+  assert.ok(positions.length >= 5, "rare positive probes from played Gigabase games");
+  return positions.slice(0, 8);
+}
+
+async function rareSearches(socket, file, positions) {
+  const results = [];
+  for (const [i, position] of positions.entries()) {
+    const tab = `rare-presence-${i}`;
+    const start = performance.now();
+    const result = await stats(socket, file, position.fen, tab);
+    const latencyMs = performance.now() - start;
+    assert.ok(result[0].length, "a replayed position must return matching games");
+    const profile = await until(
+      () =>
+        browser(
+          socket,
+          (id) =>
+            window.liveTrace.search_profile.find(({ payload }) => payload[0] === id)?.payload[1],
+          tab,
+        ),
+      tab,
+    );
+    assert.notEqual(profile.source, "novelty-filter");
+    results.push({ ...position, result, latencyMs, profile });
+  }
+  return results;
 }
 
 async function newRepertoire(socket, file, name) {
@@ -349,7 +466,7 @@ async function trackMove(socket, expectedFen, from, to) {
   const placement = expectedFen.split(" ")[0];
   const state = await browser(
     socket,
-    (target, from, to) => {
+    (target, from, to, novelty) => {
       const widget = document.querySelector("#left cg-board");
       if (!widget) return null;
       const rect = widget.getBoundingClientRect();
@@ -360,10 +477,12 @@ async function trackMove(socket, expectedFen, from, to) {
       const roles = { pawn: "p", knight: "n", bishop: "b", rook: "r", queen: "q", king: "k" };
       const probe = { boardMs: null, visibleMs: null, begin: null, rows: [], frames: [] };
       window.liveMoveProbe = probe;
+      let priorPanel;
       const started = ({ clientX, clientY }) => {
         const end = onBoard(to);
         if (Math.hypot(clientX - end.x, clientY - end.y) < rect.width / 12) {
           widget.removeEventListener("mousedown", started, true);
+          priorPanel = document.querySelector("#topRight .mantine-ScrollArea-root");
           probe.begin = performance.now();
         }
       };
@@ -397,10 +516,13 @@ async function trackMove(socket, expectedFen, from, to) {
             (item) => item.at >= probe.begin && item.payload[0].endsWith(":build-position"),
           );
           const panel = document.querySelector("#topRight .mantine-ScrollArea-root");
-          if (probe.boardMs !== null && latest && panel) {
+          if (probe.boardMs !== null && latest && panel && (!novelty || panel !== priorPanel)) {
             probe.visibleMs = observedAt - probe.begin;
             probe.source = latest.payload[1].source;
             probe.searchMs = latest.payload[1].total_ms;
+            probe.noGames = panel.textContent.includes(
+              "No moves found in the reference database for this position.",
+            );
             probe.rows = [...panel.querySelectorAll("button:has(.mantine-Progress-root)")].map(
               (row) => row.innerText.replace(/\s+/g, " "),
             );
@@ -415,6 +537,7 @@ async function trackMove(socket, expectedFen, from, to) {
     placement,
     from,
     to,
+    novelty,
   );
   assert.ok(state, "chessboard rectangle");
   for (const point of state) {
@@ -527,7 +650,10 @@ async function manual(socket, file, label) {
       await sleep(ply % 3 === 0 ? 1150 : 390);
     }
   }
-  if (enginePath) await invoke(socket, "kill_engines", { tab: stockfish.tab });
+  if (enginePath) {
+    if (novelty) result.engineLogs = await invoke(socket, "get_engine_logs", stockfish);
+    await invoke(socket, "kill_engines", { tab: stockfish.tab });
+  }
   result.trace = await evaluate(socket, "window.liveTrace");
   const buildCalls = result.trace.calls.filter(({ tabId }) => tabId.includes(":build-"));
   assert.ok(buildCalls.length > lines.length);
@@ -541,7 +667,7 @@ async function manual(socket, file, label) {
   return result;
 }
 
-const baselineVersion = "0.16.0";
+const baselineVersion = novelty ? "0.16.1" : "0.16.0";
 install(baseline);
 await runApp(baselineVersion, "stable", async (socket, samples) => {
   const start = Date.now();
@@ -566,17 +692,30 @@ await runApp(baselineVersion, "stable", async (socket, samples) => {
   report.source = { dataSha256: await hash(db), v5Sha256: await hash(index(db)) };
   linkSync(db, other);
   linkSync(index(db), index(other));
-  await build(socket, db, 1_000_000, samples);
+  await build(socket, db, novelty ? 20_000_000 : 1_000_000, samples);
+  if (novelty) {
+    linkSync(sidecar(db), sidecar(other));
+    report.source.openingSha256 = await hash(sidecar(db));
+  }
   const begun = Date.now();
   const live = await manual(socket, db, "stable");
   await sleep(170);
   report.runs.stable = { ...live, resources: resourceUsage(samples, begun, Date.now()) };
+  if (novelty) report.rare.stable = await rareSearches(socket, db, await deepPositions(socket, db));
 });
 
-const candidateVersion = "0.16.1";
+const candidateVersion = novelty ? "0.16.2" : "0.16.1";
 install(candidate);
 await runApp(candidateVersion, "candidate", async (socket, samples) => {
-  await build(socket, other, 5_000_000, samples);
+  if (novelty) {
+    const existing = await invoke(socket, "opening_index_status", { file: other });
+    assert.equal(existing.phase, "ready");
+    assert.equal(existing.capacity, 20_000_000);
+    assert.equal(await hash(sidecar(other)), report.source.openingSha256);
+    await buildNovelty(socket, other, samples);
+  } else {
+    await build(socket, other, 5_000_000, samples);
+  }
   const begun = Date.now();
   const live = await manual(socket, other, "candidate");
   await sleep(170);
@@ -587,8 +726,41 @@ await runApp(candidateVersion, "candidate", async (socket, samples) => {
       rows: result[0].sort((a, b) => a.move.localeCompare(b.move)),
     }));
   assert.deepEqual(normalized(report.runs.stable.stats), normalized(live.stats));
-  for (const capacity of [10_000_000, 20_000_000]) {
-    await build(socket, other, capacity, samples);
+  if (novelty) {
+    const zeroMoves = report.runs.stable.moves.filter(({ noGames }) => noGames);
+    const candidateZeros = live.moves.filter(({ noGames }) => noGames);
+    assert.ok(zeroMoves.length >= 8, "first-visit zero-game positions");
+    assert.deepEqual(
+      candidateZeros.map(({ fen }) => fen),
+      zeroMoves.map(({ fen }) => fen),
+    );
+    assert.ok(candidateZeros.some(({ source }) => source === "novelty-filter"));
+    assert.ok(
+      candidateZeros
+        .filter(({ source }) => source === "novelty-filter")
+        .every(({ rows }) => rows.length === 0),
+    );
+    report.rare.candidate = await rareSearches(
+      socket,
+      other,
+      report.rare.stable.map(({ fen, ply }) => ({ fen, ply })),
+    );
+    assert.deepEqual(normalized(report.rare.stable), normalized(report.rare.candidate));
+    // The same proof also applies to filtered statistics and game samples.
+    const reply = await invoke(socket, "search_position", {
+      file: other,
+      tabId: "filtered-novelty",
+      includeGames: true,
+      query: {
+        position: { type_: "exact", fen: candidateZeros.at(-1).fen },
+        wanted_result: "whitewon",
+      },
+    });
+    assert.deepEqual(reply, [[], []]);
+  } else {
+    for (const capacity of [10_000_000, 20_000_000]) {
+      await build(socket, other, capacity, samples);
+    }
   }
 });
 
@@ -607,11 +779,17 @@ await runApp(candidateVersion, "restart", async (socket) => {
   }
   const rare = makeFen(board.toSetup());
   const source = moves.at(-1).source;
-  if (dataset === "fixture") assert.equal(source, "repertoire-index");
+  if (novelty) {
+    assert.equal(source, "novelty-filter");
+    assert.deepEqual(await stats(socket, other, rare, "revisit-novelty"), [[], []]);
+    assert.equal((await invoke(socket, "novelty_filter_status", { file: other })).phase, "ready");
+  } else if (dataset === "fixture") assert.equal(source, "repertoire-index");
   else assert.ok(["repertoire-index", "opening-index"].includes(source), source);
-  const exact = report.runs.candidate.stats.find(({ fen }) => fen === rare)?.result;
-  assert.deepEqual(await stats(socket, other, rare, "revisit-rare"), exact);
-  if (dataset === "fixture") assert.deepEqual(exact, [[], []]);
+  if (!novelty) {
+    const exact = report.runs.candidate.stats.find(({ fen }) => fen === rare)?.result;
+    assert.deepEqual(await stats(socket, other, rare, "revisit-rare"), exact);
+    if (dataset === "fixture") assert.deepEqual(exact, [[], []]);
+  }
   assert.ok(existsSync(sidecar(other)));
   report.restart = { source, moves };
 });
@@ -619,4 +797,8 @@ assert.equal(await hash(db), report.source.dataSha256);
 assert.equal(await hash(other), report.source.dataSha256);
 assert.equal(await hash(index(db)), report.source.v5Sha256);
 assert.equal(await hash(index(other)), report.source.v5Sha256);
+if (novelty) {
+  assert.equal(await hash(sidecar(db)), report.source.openingSha256);
+  assert.equal(await hash(sidecar(other)), report.source.openingSha256);
+}
 save();

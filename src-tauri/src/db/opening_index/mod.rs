@@ -1,5 +1,5 @@
 mod expanded;
-mod position;
+pub(super) mod position;
 mod store;
 pub(crate) mod tasks;
 

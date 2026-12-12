@@ -27,14 +27,6 @@ const CANCEL: u8 = 2;
 #[derive(Default)]
 pub(crate) struct OpeningIndexTasks(Mutex<Tasks>);
 
-impl OpeningIndexTasks {
-    pub(crate) fn is_running(&self) -> bool {
-        self.0
-            .try_lock()
-            .map_or(true, |tasks| tasks.active.is_some())
-    }
-}
-
 #[derive(Default)]
 struct Tasks {
     active: Option<Arc<Job>>,
@@ -236,6 +228,7 @@ pub(crate) async fn start_opening_index(
             ));
         }
     }
+    let permit = app.state::<AppState>().index_work.claim()?;
     let task_state = app.state::<OpeningIndexTasks>();
     let mut tasks = task_state.0.lock().unwrap();
     if tasks.active.is_some() {
@@ -254,6 +247,7 @@ pub(crate) async fn start_opening_index(
     let spawned = thread::Builder::new()
         .name("opening-index".into())
         .spawn(move || {
+            let _permit = permit;
             lower_priority();
             let state = worker_app.state::<AppState>();
             let result = build(&job.file, depth, capacity, |progress| {

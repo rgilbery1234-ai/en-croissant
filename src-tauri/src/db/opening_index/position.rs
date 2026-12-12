@@ -9,13 +9,13 @@ use crate::db::{
 };
 
 pub(super) const KEY_SIZE: usize = 41;
-pub(super) type PositionKey = [u8; KEY_SIZE];
+pub(in crate::db) type PositionKey = [u8; KEY_SIZE];
 pub(super) const END: u16 = u16::MAX;
 
 // These bit planes are a lossless key for the fields that Chess::eq compares.
 // The database compares all bytes. Hash collisions in the in-memory map cannot
 // merge positions, and no Zobrist hash has to be persisted alongside the key.
-pub(super) fn key(position: &Chess) -> PositionKey {
+pub(in crate::db) fn key(position: &Chess) -> PositionKey {
     let board = position.board();
     let planes = [
         board.pawns() | board.bishops() | board.queens(),
@@ -35,6 +35,15 @@ pub(super) fn key(position: &Chess) -> PositionKey {
             0
         };
     result
+}
+
+pub(in crate::db) fn key_hash(key: &PositionKey) -> u64 {
+    let mut hash = 0x9e37_79b9_7f4a_7c15;
+    for word in key.chunks_exact(8) {
+        hash ^= u64::from_le_bytes(word.try_into().unwrap());
+        hash = hash.rotate_left(25).wrapping_mul(0x9ddf_ea08_eb38_2d69);
+    }
+    super::mix(hash ^ u64::from(key[40]))
 }
 
 pub(super) fn pack(next: Option<&Move>) -> u16 {

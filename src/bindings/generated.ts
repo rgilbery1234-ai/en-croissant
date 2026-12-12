@@ -374,6 +374,30 @@ async stopOpeningIndex(file: string, cancel: boolean) : Promise<Result<null, str
     else return { status: "error", error: e  as any };
 }
 },
+async noveltyFilterStatus(file: string) : Promise<Result<NoveltyStatus, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("novelty_filter_status", { file }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async startNoveltyFilter(file: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("start_novelty_filter", { file }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async stopNoveltyFilter(file: string, cancel: boolean) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("stop_novelty_filter", { file, cancel }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async getPlayers(file: string, query: PlayerQuery) : Promise<Result<QueryResponse<Player[]>, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("get_players", { file, query }) };
@@ -552,6 +576,8 @@ export type PlayerSort = "id" | "name" | "elo"
 export type PlayersTime = { white: number; black: number; winc: number; binc: number }
 export type PositionQueryJs = { fen: string; type_: string }
 export type LiveOpeningSearch = "learn" | "prefetch_cached" | "prefetch"
+export type NoveltyPhase = "missing" | "building" | "validating" | "stopping" | "paused" | "ready" | "stale" | "failed"
+export type NoveltyStatus = { phase: NoveltyPhase; processed: number; total: number; positions: number; storage_bytes: number; error: string | null }
 export type OpeningIndexPhase = "missing" | "discovering" | "counting" | "saving" | "stopping" | "paused" | "ready" | "failed"
 export type OpeningIndexStatus = { phase: OpeningIndexPhase; depth: number; capacity: number; processed: number; total: number; positions: number; storage_bytes: number; games_per_second: number | null; remaining_seconds: number | null; error: string | null }
 export type PositionStats = { move: string; white: number; draw: number; black: number }

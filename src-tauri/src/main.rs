@@ -79,6 +79,7 @@ pub struct AppState {
         diesel::r2d2::Pool<diesel::r2d2::ConnectionManager<diesel::SqliteConnection>>,
     >,
     database_search: Arc<SearchState>,
+    index_work: db::novelty_filter::tasks::IndexWork,
     pgn_offsets: DashMap<String, Vec<u64>>,
 
     engine_processes: DashMap<(String, String), Arc<tokio::sync::Mutex<EngineProcess>>>,
@@ -151,6 +152,9 @@ fn main() {
             db::opening_index::tasks::opening_index_status,
             db::opening_index::tasks::start_opening_index,
             db::opening_index::tasks::stop_opening_index,
+            db::novelty_filter::tasks::novelty_filter_status,
+            db::novelty_filter::tasks::start_novelty_filter,
+            db::novelty_filter::tasks::stop_novelty_filter,
             get_players,
             get_puzzle_db_info,
             get_puzzle_themes,
@@ -244,6 +248,7 @@ fn main() {
         })
         .manage(AppState::default())
         .manage(db::opening_index::tasks::OpeningIndexTasks::default())
+        .manage(db::novelty_filter::tasks::NoveltyTasks::default())
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| {

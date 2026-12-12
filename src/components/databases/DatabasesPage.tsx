@@ -45,6 +45,7 @@ import ConfirmModal from "../common/ConfirmModal";
 import GenericCard from "../common/GenericCard";
 import OpenFolderButton from "../common/OpenFolderButton";
 import AddDatabase from "./AddDatabase";
+import NoveltyFilterControl from "./NoveltyFilterControl";
 import OpeningIndexControl from "./OpeningIndexControl";
 import { PlayerSearchInput } from "./PlayerSearchInput";
 
@@ -342,6 +343,10 @@ export default function DatabasesPage() {
                       key={selectedDatabase.file}
                       file={selectedDatabase.file}
                       gameCount={selectedDatabase.game_count}
+                    />
+                    <NoveltyFilterControl
+                      key={selectedDatabase.file}
+                      file={selectedDatabase.file}
                     />
 
                     <Divider variant="dashed" label={t("Common.Data")} />

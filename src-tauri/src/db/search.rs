@@ -36,7 +36,8 @@ use crate::{
 };
 
 use super::{
-    opening_index::{self, tasks::OpeningIndexTasks, Outcome},
+    novelty_filter,
+    opening_index::{self, Outcome},
     search_cache::{DiskSearchCache, LearnedSearchCache, SearchCache, SearchKey, SearchSummary},
     GameQuery,
 };
@@ -706,6 +707,7 @@ struct SearchProfile {
     source: &'static str,
     purpose: &'static str,
     lookup_ms: f64,
+    novelty_ms: f64,
     queue_ms: f64,
     index_ms: f64,
     read_ms: f64,
@@ -1003,7 +1005,32 @@ pub async fn search_position(
                     Arc::new(cached)
                 })
             })
-        };
+        }
+        .or_else(|| {
+            let PositionQuery::Exact(exact) = &filter.query else {
+                return None;
+            };
+            if speculative {
+                return None;
+            }
+            let began = Instant::now();
+            let absent =
+                novelty_filter::absent(&file, stamp, &exact.position).unwrap_or_else(|error| {
+                    log::debug!("Novelty filter unavailable for this search: {error}");
+                    false
+                });
+            profile.novelty_ms = elapsed_ms(began);
+            if !absent {
+                return None;
+            }
+            profile.source = "novelty-filter";
+            Some(Arc::new(SearchSummary {
+                openings: Vec::new(),
+                ids: samples.then(Vec::new),
+                // Like an opening index hit, the proof is already on disk.
+                opening_indexed: true,
+            }))
+        });
         profile.lookup_ms = elapsed_ms(started);
         let runtime = tokio::runtime::Handle::current();
         let mut permit = None;
@@ -1021,7 +1048,7 @@ pub async fn search_position(
                     && (Instant::now() >= deadline
                         || state.database_search.has_foreground_search()
                         || state.is_analyzing()
-                        || app.state::<OpeningIndexTasks>().is_running())
+                        || state.index_work.is_running())
                 {
                     return Err(Error::SearchStopped);
                 }
@@ -1147,7 +1174,7 @@ pub async fn search_position(
             .insert(key, summary.clone());
 
         cancellation.check()?;
-        let games = if samples {
+        let games = if samples && summary.ids.as_ref().is_some_and(|ids| !ids.is_empty()) {
             if permit.is_none() {
                 permit = Some(runtime.block_on(if_background_wait(&request, background))?);
             }
