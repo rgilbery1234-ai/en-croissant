@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { connect, evaluate, invoke, until } from "./windows-webview.mjs";
 
@@ -18,6 +18,7 @@ assert.ok(
   "Use the release tag for a local candidate or a public verification tag.",
 );
 const expansionUpgrade = previous === "0.16.0" && next === "0.16.1";
+const noveltyUpgrade = previous === "0.16.1" && next === "0.16.2";
 const repository = "https://github.com/rgilbery1234-ai/en-croissant/releases/download";
 const release = (version) => `${repository}/chessora-v${version}`;
 const installer = (version) => `Chessora_${version}_x64-setup.exe`;
@@ -50,7 +51,9 @@ const manifest = localCandidate ? null : await liveManifest();
 const executable = join(process.env.LOCALAPPDATA, "Chessora", "chessora.exe");
 const profile = join(process.env.APPDATA, "io.github.rgilbery1234.chessora");
 const work = join(profile, "stable-update-acceptance");
+const databaseDir = noveltyUpgrade ? join(profile, "db") : work;
 mkdirSync(work, { recursive: true });
+mkdirSync(databaseDir, { recursive: true });
 const bootstrap = join(process.env.RUNNER_TEMP, installer(previous));
 const bootstrapBytes = Buffer.from(
   await (await fetchAsset(`${release(previous)}/${installer(previous)}`)).arrayBuffer(),
@@ -76,12 +79,18 @@ const launch = () =>
   });
 const pgn = join(work, "repertoire.pgn");
 const sidecar = join(work, "repertoire.info");
-const database = join(work, "reference.db3");
-const index = join(work, "reference.ecsi");
+const database = join(databaseDir, "reference.db3");
+const index = join(databaseDir, "reference.ecsi");
 const openingIndex = `${database}.openings.sqlite3`;
+const noveltyFilter = `${database}.novelty.bloom`;
+const databaseTitle = noveltyUpgrade ? "Stable acceptance reference" : "Reference";
+const alternateDatabase = join(databaseDir, "alternate.db3");
+const alternateTitle = "Stable acceptance alternate";
 const engineConfig = join(profile, "engines", "engines.json");
 const files = [pgn, sidecar, database, index];
 const fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+const learnedFen = "rnbqkbnr/pppppppp/8/8/8/7P/PPPPPPP1/RNBQKBNR b KQkq - 0 1";
+const noveltyFen = "rnbqkbnr/pppppppp/8/8/8/P7/1PPPPPPP/RNBQKBNR b KQkq - 0 1";
 const previousReview = "2025-01-01T00:00:00.000Z";
 const due = "2025-01-05T00:00:00.000Z";
 const stored = {
@@ -89,6 +98,7 @@ const stored = {
   "board-image": JSON.stringify("wood.jpg"),
   "mantine-color-scheme": "dark",
   "reference-database": JSON.stringify(database),
+  ...(noveltyUpgrade && { "databases-dir": JSON.stringify(databaseDir) }),
   "chessora-update-preferences": JSON.stringify({
     automatic: true,
     notify: true,
@@ -135,15 +145,21 @@ const readSettings = (webview) =>
     webview,
     `Object.fromEntries(${JSON.stringify(keys)}.map(key => [key, localStorage.getItem(key)]))`,
   );
-const search = (webview, type = "exact", tabId = "stable-update-acceptance") =>
+const search = (
+  webview,
+  type = "exact",
+  tabId = "stable-update-acceptance",
+  { position = fen, opening } = {},
+) =>
   invoke(webview, "search_position", {
     file: database,
     tabId,
     includeGames: false,
-    query: { position: { type_: type, fen } },
+    query: { position: { type_: type, fen: position } },
+    opening,
   });
 
-async function verifySearch(webview, expected, expectedSource, type = "exact") {
+async function verifySearch(webview, expected, expectedSource, type = "exact", options) {
   const tabId = `stable-verify-${type}`;
   await evaluate(
     webview,
@@ -156,7 +172,7 @@ async function verifySearch(webview, expected, expectedSource, type = "exact") {
       await tauri.invoke("plugin:event|listen", { event: "search_profile", handler, target: { kind: "Any" } });
     })()`,
   );
-  assert.deepEqual(await search(webview, type, tabId), expected);
+  assert.deepEqual(await search(webview, type, tabId, options), expected);
   assert.equal(
     await until(() => evaluate(webview, "window.stableSearchProfile?.source"), "search profile"),
     expectedSource,
@@ -181,13 +197,99 @@ async function buildOpeningIndex(webview, capacity) {
 }
 
 function verifyIndexCleanup() {
-  const indexFiles = readdirSync(work).filter(
+  const indexFiles = readdirSync(databaseDir).filter(
     (name) => name.startsWith("reference.db3.openings.") || name.startsWith(".tmp"),
   );
   assert.deepEqual(indexFiles.sort(), [
     "reference.db3.openings.lock",
     "reference.db3.openings.sqlite3",
   ]);
+}
+
+const noveltyStatus = (webview) => invoke(webview, "novelty_filter_status", { file: database });
+
+async function selectDatabase(webview, title) {
+  await until(
+    () =>
+      evaluate(
+        webview,
+        `(() => {
+      const title = ${JSON.stringify(title)};
+      const card = [...document.querySelectorAll('div[tabindex="0"]')].find((element) =>
+        [...element.querySelectorAll('p')].some((text) => text.textContent === title));
+      if (!card) return false;
+      card.click();
+      return true;
+    })()`,
+      ),
+    `the ${title} database card`,
+  );
+  await until(
+    () =>
+      evaluate(
+        webview,
+        `[...document.querySelectorAll('input')].some((input) => input.value === ${JSON.stringify(title)})`,
+      ),
+    `the ${title} database settings`,
+  );
+  const controls = await evaluate(
+    webview,
+    `(() => {
+    const labels = [...document.querySelectorAll('p')].map((text) => text.textContent);
+    return ['Opening position index', 'Novelty filter'].map((name) => labels.filter((label) => label === name).length);
+  })()`,
+  );
+  assert.deepEqual(controls, [1, 1], "Only the selected database should have index controls.");
+}
+
+async function buildNoveltyFilter(webview) {
+  await until(
+    () =>
+      evaluate(
+        webview,
+        `(() => {
+      const link = document.querySelector('a[href="/databases"], a[href="/databases/"]');
+      if (!link) return false;
+      link.click();
+      return true;
+    })()`,
+      ),
+    "the Databases sidebar link",
+  );
+  await selectDatabase(webview, databaseTitle);
+  await selectDatabase(webview, alternateTitle);
+  await selectDatabase(webview, databaseTitle);
+  assert.equal((await noveltyStatus(webview)).phase, "missing");
+  assert.equal(existsSync(noveltyFilter), false);
+  assert.equal(existsSync(`${database}.novelty.partial`), false);
+  await until(
+    () =>
+      evaluate(
+        webview,
+        `(() => {
+      const title = [...document.querySelectorAll('p')].find((text) => text.textContent === 'Novelty filter');
+      const button = [...(title?.parentElement.querySelectorAll('button') ?? [])].find((item) =>
+        item.textContent.trim() === 'Build filter' && !item.disabled);
+      if (!button) return false;
+      button.click();
+      return true;
+    })()`,
+      ),
+    "Databases → Novelty filter → Build filter",
+  );
+  const ready = await until(async () => {
+    const status = await noveltyStatus(webview);
+    return ["ready", "failed"].includes(status.phase) && status;
+  }, "novelty filter construction");
+  assert.equal(ready.phase, "ready", ready.error);
+  assert.equal(ready.total, 1);
+  assert.equal(ready.processed, 1);
+  assert.equal(ready.positions, 3);
+  assert.equal(ready.storage_bytes, statSync(noveltyFilter).size);
+  assert.equal(existsSync(`${database}.novelty.partial`), false);
+  assert.equal(existsSync(`${alternateDatabase}.novelty.bloom`), false);
+  console.log("Built the optional novelty filter through the Databases controls.");
+  return ready;
 }
 
 async function openWebView() {
@@ -233,20 +335,26 @@ try {
 
   writeFileSync(pgn, '[Event "Stable update data check"]\n[Result "*"]\n\n1. e4 e5 *\n');
   writeFileSync(sidecar, JSON.stringify({ type: "repertoire", tags: ["Stable acceptance"] }));
-  await invoke(socket, "install_reference_database", {
-    id: "stable-update-acceptance",
-    source: pgn,
-    destination: database,
-    title: "Reference",
-    description: null,
-    extraSources: null,
-    remote: false,
-  });
+  const installReference = (destination, title, id) =>
+    invoke(socket, "install_reference_database", {
+      id,
+      source: pgn,
+      destination,
+      title,
+      description: null,
+      extraSources: null,
+      remote: false,
+    });
+  await installReference(database, databaseTitle, "stable-update-acceptance");
+  if (noveltyUpgrade) {
+    await installReference(alternateDatabase, alternateTitle, "stable-update-alternate");
+    files.push(alternateDatabase);
+  }
   const [moves] = await search(socket);
   assert.ok(moves.some((move) => move.move === "e4"));
   let compatibleIndex;
   let cachedStats;
-  if (expansionUpgrade) {
+  if (expansionUpgrade || noveltyUpgrade) {
     mkdirSync(join(profile, "engines"), { recursive: true });
     writeFileSync(
       engineConfig,
@@ -265,7 +373,16 @@ try {
     // A partial query uses the regular persistent cache and cannot hit the opening index.
     cachedStats = await search(socket, "partial");
     assert.ok(cachedStats[0].some((move) => move.move === "e4"));
-    const status = await buildOpeningIndex(socket);
+    if (noveltyUpgrade) {
+      assert.deepEqual(
+        await search(socket, "exact", "learn-before-update", {
+          position: learnedFen,
+          opening: "learn",
+        }),
+        [[], []],
+      );
+    }
+    const status = await buildOpeningIndex(socket, noveltyUpgrade ? 20_000_000 : undefined);
     compatibleIndex = {
       status,
       hash: digest(readFileSync(openingIndex)),
@@ -294,23 +411,46 @@ try {
   assert.equal(await invoke(socket, "plugin:app|version", {}), next);
   assert.deepEqual(await readSettings(socket), stored);
   if (compatibleIndex) {
+    const openingCapacity = noveltyUpgrade ? 20_000_000 : 1_000_000;
     assert.deepEqual(await openingStatus(socket), {
       ...compatibleIndex.status,
-      capacity: 1_000_000,
+      capacity: openingCapacity,
     });
     await verifySearch(socket, [moves, []], "opening-index");
     await verifySearch(socket, cachedStats, "disk", "partial");
     assert.equal(digest(readFileSync(openingIndex)), compatibleIndex.hash);
     assert.equal(statSync(openingIndex).mtimeMs, compatibleIndex.modified);
     verifyIndexCleanup();
-    console.log("Reused the existing one-million-tier index and the persistent statistics cache.");
+    console.log(
+      `Reused the existing ${openingCapacity}-position tier and the persistent statistics cache.`,
+    );
 
-    for (const capacity of [5_000_000, 10_000_000, 20_000_000]) {
+    for (const capacity of expansionUpgrade ? [5_000_000, 10_000_000, 20_000_000] : []) {
       await buildOpeningIndex(socket, capacity);
       verifyIndexCleanup();
       assert.deepEqual(await search(socket), [moves, []]);
       console.log(
         `Built the ${capacity}-position tier from the existing database and removed its work files.`,
+      );
+    }
+
+    let completedFilterHash;
+    if (noveltyUpgrade) {
+      await verifySearch(socket, [[], []], "repertoire-index", "exact", { position: learnedFen });
+      console.log("Reused the learned repertoire cache created by v0.16.1.");
+      const finished = await buildNoveltyFilter(socket);
+      completedFilterHash = digest(readFileSync(noveltyFilter));
+      await verifySearch(socket, [[], []], "novelty-filter", "exact", { position: noveltyFen });
+      await restart();
+      assert.equal(await invoke(socket, "plugin:app|version", {}), next);
+      assert.deepEqual(await noveltyStatus(socket), finished);
+      assert.equal(digest(readFileSync(noveltyFilter)), completedFilterHash);
+      await verifySearch(socket, [[], []], "novelty-filter", "exact", { position: noveltyFen });
+      await verifySearch(socket, [moves, []], "opening-index");
+      assert.equal(digest(readFileSync(openingIndex)), compatibleIndex.hash);
+      assert.equal(statSync(openingIndex).mtimeMs, compatibleIndex.modified);
+      console.log(
+        "Reopened the same novelty filter after restart and reused the existing opening index.",
       );
     }
 
@@ -321,7 +461,13 @@ try {
       await verifySearch(socket, [moves, []], "opening-index");
       await verifySearch(socket, cachedStats, "disk", "partial");
       assert.equal(digest(readFileSync(openingIndex)), expandedHash);
-      console.log(`Recovery to ${previous} reused the expanded opening index.`);
+      if (noveltyUpgrade) {
+        await verifySearch(socket, [[], []], "repertoire-index", "exact", { position: learnedFen });
+        await verifySearch(socket, [[], []], "scan", "exact", { position: noveltyFen });
+        assert.equal(digest(readFileSync(noveltyFilter)), completedFilterHash);
+        assert.equal(statSync(openingIndex).mtimeMs, compatibleIndex.modified);
+      }
+      console.log(`Recovery to ${previous} reused the existing opening index and profile.`);
     }
   } else if (next === "0.16.0") {
     assert.deepEqual(await search(socket), [moves, []]);

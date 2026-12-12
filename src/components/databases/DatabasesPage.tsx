@@ -27,7 +27,7 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { basename } from "@tauri-apps/api/path";
 import { open as openDialog, save } from "@tauri-apps/plugin-dialog";
 import { useAtom } from "jotai";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import useSWR from "swr";
 import type { DatabaseInfo } from "@/bindings";
@@ -345,7 +345,7 @@ export default function DatabasesPage() {
                       gameCount={selectedDatabase.game_count}
                     />
                     <NoveltyFilterControl
-                      key={selectedDatabase.file}
+                      key={`novelty:${selectedDatabase.file}`}
                       file={selectedDatabase.file}
                     />
 
@@ -493,12 +493,22 @@ function GeneralSettings({
 
   const [debouncedTitle] = useDebouncedValue(title, 300);
   const [debouncedDescription] = useDebouncedValue(description, 300);
+  const submitted = useRef({ title, description });
 
   useEffect(() => {
+    const titleChanged = debouncedTitle !== submitted.current.title;
+    const descriptionChanged = debouncedDescription !== submitted.current.description;
+    if (!titleChanged && !descriptionChanged) return;
+
+    submitted.current = { title: debouncedTitle, description: debouncedDescription };
     commands
-      .editDbInfo(selectedDatabase.file, debouncedTitle ?? null, debouncedDescription ?? null)
+      .editDbInfo(
+        selectedDatabase.file,
+        titleChanged ? debouncedTitle : null,
+        descriptionChanged ? debouncedDescription : null,
+      )
       .then(() => mutate());
-  }, [debouncedTitle, debouncedDescription]);
+  }, [debouncedTitle, debouncedDescription, selectedDatabase.file, mutate]);
 
   return (
     <>

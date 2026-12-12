@@ -118,6 +118,13 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $installer = 'src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/Chessora_0.16.1_x64-setup.exe'
           node scripts/test-stable-updater-windows.mjs $installer 0.16.0
+      - name: Validate the optional novelty filter and recovery on Windows
+        if: env.CHESSORA_VERSION == '0.16.2'
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $installer = 'src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/Chessora_0.16.2_x64-setup.exe'
+          node scripts/test-stable-updater-windows.mjs $installer 0.16.1
       - name: Verify and upload release draft
         shell: pwsh
         env:
