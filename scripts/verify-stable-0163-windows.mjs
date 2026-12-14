@@ -73,7 +73,7 @@ const browser = (socket, fn, ...args) => evaluate(socket, `(${fn})(...${JSON.str
 const manifest = JSON.parse(readFileSync(join(draft, "latest.json"), "utf8"));
 const installer = join(draft, `Chessora_${next}_x64-setup.exe`);
 assert.equal(manifest.version, next);
-assert.match(manifest.notes, /Large PGN Navigation Optimization/);
+assert.match(manifest.notes, /Move navigation stays more responsive/);
 
 async function sha256(file) {
   const hash = createHash("sha256");
@@ -478,6 +478,10 @@ const feed = await stageStableFeed(work, manifest, installer);
 try {
   let diskResult, learnedResult, seededSettings;
   await withApp(previous, "prepare", feed, async (socket) => {
+    await until(
+      () => feed.requests.manifest > 0,
+      "v0.16.2 startup reaches the isolated Stable feed",
+    );
     await listen(socket);
     console.log("Converting the reference database on installed Chessora " + previous);
     const started = Date.now();
