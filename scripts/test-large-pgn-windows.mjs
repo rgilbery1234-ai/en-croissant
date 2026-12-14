@@ -208,7 +208,7 @@ const reset = `document.querySelector('${notation}:has(.tabler-icon-chevrons-lef
 const variations =
   "#bottomRight button:has(.tabler-icon-arrows-split), #bottomRight button:has(.tabler-icon-arrow-right)";
 
-async function benchmark(socket, name, count, fixture, row, file) {
+async function benchmark(socket, name, count, fixture, row, file, db) {
   const { mainFens: fens, italianFen } = fixture;
   const nodeCounts = () =>
     evaluate(
@@ -333,6 +333,53 @@ async function benchmark(socket, name, count, fixture, row, file) {
     await evaluate(socket, `document.querySelector(${JSON.stringify(variations)}).click(); true`);
     await until(async () => (await nodeCounts()) < 100, "only the mainline shown");
     await run("hidden-variations", { branch: false });
+
+    const documents = await evaluate(socket, 'JSON.parse(localStorage.getItem("document-dir"))');
+    const title = "Repertoire navigation fixture";
+    const repertoire = join(documents, title + ".pgn");
+    writeFileSync(repertoire, fixture.source);
+    writeFileSync(join(documents, title + ".info"), '{"type":"repertoire","tags":[]}');
+    await evaluate(socket, 'location.assign("/files"); true');
+    await until(
+      () =>
+        js(
+          socket,
+          (title) => {
+            if (location.pathname !== "/files") return false;
+            const entry = [...document.querySelectorAll("span, p")].find(
+              (el) => el.textContent === title,
+            );
+            if (!entry) return false;
+            entry.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+            return true;
+          },
+          title,
+        ),
+      "opening the annotated repertoire through Files",
+    );
+    await until(
+      () =>
+        evaluate(
+          socket,
+          'Boolean(document.querySelector("#topRight [role=tab][id$=tab-practice]"))',
+        ),
+      "the Practice panel for a repertoire file",
+    );
+    row.page = await js(socket, installObservers, db);
+    await until(async () => (await nodeCounts()) >= fixture.moveCount, "the repertoire notation");
+    const deckKey = `deck-${repertoire}-0`;
+    const readDeck = () => js(socket, (key) => localStorage.getItem(key), deckKey);
+    const deckBefore = await until(readDeck, "the synchronized position deck");
+    assert.ok(JSON.parse(deckBefore).positions.length > 0, "Practice has eligible cards");
+    await run("practice", { profile: true });
+    assert.equal(await readDeck(), deckBefore, "navigation must preserve the practice deck");
+    assert.equal(
+      digest(readFileSync(repertoire)),
+      row.sha256,
+      "repertoire navigation preserves PGN bytes",
+    );
+    row.deckPositions = JSON.parse(deckBefore).positions.length;
+    save();
   }
 }
 
@@ -435,13 +482,14 @@ for (const [name, installer, app, identifier, version] of [
           timestamp: null,
         });
       }
+      assert.equal((await invoke(socket, "get_db_info", { file: db })).game_count, 1);
       await until(
         () => evaluate(socket, 'Boolean(document.querySelector("#left cg-board"))'),
         "the study board",
         90_000,
       );
       row.page = await js(socket, installObservers, db);
-      await benchmark(socket, name, count, fixture, row, file);
+      await benchmark(socket, name, count, fixture, row, file, db);
       console.log(`${name} ${count} variations`, JSON.stringify(row.results.study));
     } finally {
       socket?.close();

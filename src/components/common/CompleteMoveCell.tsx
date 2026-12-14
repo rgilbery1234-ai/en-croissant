@@ -1,5 +1,4 @@
 import { ActionIcon, Box, Menu, Portal, Text, Tooltip } from "@mantine/core";
-import { useClickOutside } from "@mantine/hooks";
 import {
   IconArrowsJoin,
   IconChevronsUp,
@@ -10,51 +9,28 @@ import {
 } from "@tabler/icons-react";
 import equal from "fast-deep-equal";
 import { useAtomValue } from "jotai";
-import { memo, useContext, useState } from "react";
+import {
+  createContext,
+  memo,
+  useCallback,
+  useContext,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { useTranslation } from "react-i18next";
-import { useStore } from "zustand";
-import { useStoreWithEqualityFn } from "zustand/traditional";
 import Comment from "@/components/common/Comment";
 import { currentTabAtom } from "@/state/atoms";
 import type { Annotation } from "@/utils/annotation";
 import { hasMorePriority, stripClock } from "@/utils/chess";
 import { getTabFile } from "@/utils/tabs";
-import { type TreeNode, treeIterator } from "@/utils/treeReducer";
 import MoveCell from "./MoveCell";
+import type { createNotationSelection } from "./notationStore";
 import { TreeStateContext } from "./TreeStateContext";
 
-const transpositionCache = new WeakMap<TreeNode, Map<string, number[][]>>();
-
-function getTranspositionMap(root: TreeNode) {
-  if (transpositionCache.has(root)) {
-    return transpositionCache.get(root)!;
-  }
-
-  const map = new Map<string, number[][]>();
-  const iterator = treeIterator(root);
-
-  for (const item of iterator) {
-    const strippedFen = stripClock(item.node.fen);
-    if (!map.has(strippedFen)) {
-      map.set(strippedFen, []);
-    }
-    map.get(strippedFen)!.push(item.position);
-  }
-
-  transpositionCache.set(root, map);
-  return map;
-}
-
-function getTranspositions(fen: string, position: number[], root: TreeNode) {
-  if (position.length === 0 || position.every((v) => v === 0)) return [];
-
-  const map = getTranspositionMap(root);
-  const strippedFen = stripClock(fen);
-
-  const matchingPositions = map.get(strippedFen) || [];
-
-  return matchingPositions.filter((targetPosition) => !hasMorePriority(position, targetPosition));
-}
+export const NotationContext = createContext<{
+  subscribeToMove: ReturnType<typeof createNotationSelection>;
+  transpositions: Map<string, number[]> | null;
+} | null>(null);
 
 function CompleteMoveCell({
   movePath,
@@ -82,32 +58,50 @@ function CompleteMoveCell({
   scoreText?: string;
 }) {
   const store = useContext(TreeStateContext)!;
-  const isStart = useStore(store, (s) => equal(movePath, s.headers.start));
-
-  const isCurrentVariation = useStore(store, (s) => equal(s.position, movePath));
-  const transpositions = useStoreWithEqualityFn(
-    store,
-    (s) => (fen ? getTranspositions(fen, movePath, s.root) : []),
-    (a, b) => equal(a, b),
+  const { subscribeToMove, transpositions } = useContext(NotationContext)!;
+  const subscribe = useCallback(
+    (listener: () => void) => subscribeToMove(movePath, listener),
+    [movePath, subscribeToMove],
   );
-  const goToMove = useStore(store, (s) => s.goToMove);
-  const deleteMove = useStore(store, (s) => s.deleteMove);
-  const promoteVariation = useStore(store, (s) => s.promoteVariation);
-  const promoteToMainline = useStore(store, (s) => s.promoteToMainline);
-  const copyVariationPgn = useStore(store, (s) => s.copyVariationPgn);
-  const setStart = useStore(store, (s) => s.setStart);
+  const isStart = useSyncExternalStore(subscribe, () =>
+    equal(movePath, store.getState().headers.start),
+  );
+  const isCurrentVariation = useSyncExternalStore(subscribe, () =>
+    equal(movePath, store.getState().position),
+  );
+  const target =
+    fen && movePath.some((index) => index !== 0) ? transpositions?.get(stripClock(fen)) : undefined;
 
   const moveNumber = Math.ceil(halfMoves / 2);
   const isWhite = halfMoves % 2 === 1;
   const hasNumber = !tableLayout && halfMoves > 0 && (first || isWhite);
-  const ref = useClickOutside(() => {
-    setOpen(false);
-  });
   const [open, setOpen] = useState(false);
   const currentTab = useAtomValue(currentTabAtom);
   const tabFile = getTabFile(currentTab);
 
   const { t } = useTranslation();
+
+  const button = move && (
+    <MoveCell
+      move={move}
+      annotations={annotations}
+      isStart={isStart}
+      isCurrentVariation={isCurrentVariation}
+      onClick={() => store.getState().goToMove(movePath)}
+      onContextMenu={(e: React.MouseEvent) => {
+        e.preventDefault();
+        setOpen((value) => !value);
+      }}
+      fullWidth={tableLayout}
+      rightAccessory={
+        tableLayout && scoreText ? (
+          <Text component="span" size="xs" c="dimmed">
+            {scoreText}
+          </Text>
+        ) : undefined
+      }
+    />
+  );
 
   return (
     <>
@@ -122,58 +116,37 @@ function CompleteMoveCell({
         }}
       >
         {hasNumber && `${moveNumber.toString()}${isWhite ? "." : "..."}`}
-        {move && (
-          <Menu opened={open} width={200}>
-            <Menu.Target>
-              <MoveCell
-                ref={ref}
-                move={move}
-                annotations={annotations}
-                isStart={isStart}
-                isCurrentVariation={isCurrentVariation}
-                onClick={() => goToMove(movePath)}
-                onContextMenu={(e: React.MouseEvent) => {
-                  setOpen((v) => !v);
-                  e.preventDefault();
-                }}
-                fullWidth={tableLayout}
-                rightAccessory={
-                  tableLayout && scoreText ? (
-                    <Text component="span" size="xs" c="dimmed">
-                      {scoreText}
-                    </Text>
-                  ) : undefined
-                }
-              />
-            </Menu.Target>
+        {open && button ? (
+          <Menu opened={open} onChange={setOpen} width={200}>
+            <Menu.Target>{button}</Menu.Target>
 
             <Portal>
               <Menu.Dropdown>
                 {tabFile?.metadata.type === "repertoire" && (
                   <Menu.Item
                     leftSection={<IconFlag size="0.875rem" />}
-                    onClick={() => setStart(movePath)}
+                    onClick={() => store.getState().setStart(movePath)}
                   >
                     {t("Menu.MarkAsStart")}
                   </Menu.Item>
                 )}
                 <Menu.Item
                   leftSection={<IconChevronsUp size="0.875rem" />}
-                  onClick={() => promoteToMainline(movePath)}
+                  onClick={() => store.getState().promoteToMainline(movePath)}
                 >
                   {t("Menu.PromoteToMainLine")}
                 </Menu.Item>
 
                 <Menu.Item
                   leftSection={<IconChevronUp size="0.875rem" />}
-                  onClick={() => promoteVariation(movePath)}
+                  onClick={() => store.getState().promoteVariation(movePath)}
                 >
                   {t("Menu.PromoteVariation")}
                 </Menu.Item>
 
                 <Menu.Item
                   leftSection={<IconCopy size="0.875rem" />}
-                  onClick={() => copyVariationPgn(movePath)}
+                  onClick={() => store.getState().copyVariationPgn(movePath)}
                 >
                   {t("Menu.CopyVariationPGN")}
                 </Menu.Item>
@@ -181,17 +154,19 @@ function CompleteMoveCell({
                 <Menu.Item
                   color="red"
                   leftSection={<IconX size="0.875rem" />}
-                  onClick={() => deleteMove(movePath)}
+                  onClick={() => store.getState().deleteMove(movePath)}
                 >
                   {t("Menu.DeleteMove")}
                 </Menu.Item>
               </Menu.Dropdown>
             </Portal>
           </Menu>
+        ) : (
+          button
         )}
-        {transpositions.length > 0 && (
+        {target && !hasMorePriority(movePath, target) && (
           <Tooltip label="Transposition">
-            <ActionIcon size="xs" onClick={() => goToMove(transpositions[0])}>
+            <ActionIcon size="xs" onClick={() => store.getState().goToMove(target)}>
               <IconArrowsJoin size="0.875rem" />
             </ActionIcon>
           </Tooltip>
