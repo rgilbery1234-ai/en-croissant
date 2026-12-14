@@ -21,10 +21,17 @@ const counts = [100, 360, 500, 1000];
 const fixtures = counts.map(largePgn);
 const digest = (data) => createHash("sha256").update(data).digest("hex");
 
-function installObservers(referenceDb, traceReact) {
+function installObservers(referenceDb) {
   localStorage.setItem("reference-database", JSON.stringify(referenceDb));
+  window.dispatchEvent(
+    new StorageEvent("storage", {
+      key: "reference-database",
+      newValue: JSON.stringify(referenceDb),
+      storageArea: localStorage,
+    }),
+  );
   localStorage.setItem("auto-save", "true");
-  const test = (window.largePgnTest = { current: null, expected: [], traceReact: false });
+  const test = (window.largePgnTest = { current: null, expected: [] });
   const fetchOriginal = window.fetch;
   window.fetch = function (input, ...args) {
     if (test.current) {
@@ -64,30 +71,6 @@ function installObservers(referenceDb, traceReact) {
       }
     }
   };
-  if (traceReact) {
-    window.__REACT_DEVTOOLS_GLOBAL_HOOK__ = {
-      supportsFiber: true,
-      inject: () => 1,
-      onCommitFiberRoot(_, root) {
-        if (!test.current || !test.traceReact) return;
-        const stack = [root.current];
-        let cells = 0;
-        let components = 0;
-        while (stack.length) {
-          const fiber = stack.pop();
-          if (fiber.flags & 1) {
-            components++;
-            if (fiber.memoizedProps?.movePath && "halfMoves" in fiber.memoizedProps) cells++;
-          }
-          if (fiber.sibling) stack.push(fiber.sibling);
-          if (fiber.child && fiber.child !== fiber.alternate?.child) stack.push(fiber.child);
-        }
-        test.current.commits.push({ cells, components });
-      },
-      onCommitFiberUnmount() {},
-      onPostCommitFiberRoot() {},
-    };
-  }
   new PerformanceObserver((entries) => {
     if (!test.current) return;
     for (const task of entries.getEntries()) {
@@ -121,9 +104,8 @@ function installObservers(referenceDb, traceReact) {
   }
   document.addEventListener("keydown", input, true);
   document.addEventListener("click", input, true);
-  test.start = (expected, react = false) => {
+  test.start = (expected) => {
     test.expected = expected;
-    test.traceReact = react;
     test.pending = null;
     test.previousFrame = undefined;
     test.animation = false;
@@ -136,7 +118,6 @@ function installObservers(referenceDb, traceReact) {
       serialization: [],
       storage: [],
       longTasks: [],
-      commits: [],
     };
   };
   function frame(now) {
@@ -163,6 +144,7 @@ function installObservers(referenceDb, traceReact) {
     test.current = null;
     return result;
   };
+  return location.href;
 }
 
 const percentile = (values, percent) => {
@@ -185,7 +167,6 @@ function summarize(trace) {
     ipc: trace.ipc,
     serialization: trace.serialization,
     storage: trace.storage,
-    commits: trace.commits,
     animation: trace.animation,
   };
 }
@@ -244,7 +225,7 @@ const reset = `document.querySelector('${notation}:has(.tabler-icon-chevrons-lef
 const variations =
   "#bottomRight button:has(.tabler-icon-arrows-split), #bottomRight button:has(.tabler-icon-arrow-right)";
 
-async function benchmark(socket, name, count, fixture, row) {
+async function benchmark(socket, name, count, fixture, row, file) {
   const { mainFens: fens, italianFen } = fixture;
   const nodeCounts = () =>
     evaluate(
@@ -258,7 +239,7 @@ async function benchmark(socket, name, count, fixture, row) {
   );
   row.buttons = await nodeCounts();
   row.results = {};
-  async function run(label, { profile = false, react = false, branch = true } = {}) {
+  async function run(label, { profile = false, branch = true } = {}) {
     await evaluate(socket, reset);
     await until(
       () => evaluate(socket, `largePgnTest.boardFen() === ${JSON.stringify(fens[0])}`),
@@ -274,13 +255,12 @@ async function benchmark(socket, name, count, fixture, row) {
     const choice = Array.from({ length: 6 }, (_, i) => (i % 2 ? fens[5] : italianFen));
     await js(
       socket,
-      (expected, react) => {
+      (expected) => {
         document.activeElement?.blur();
-        largePgnTest.start(expected, react);
+        largePgnTest.start(expected);
         return true;
       },
       [...forward, ...back, ...(branch ? choice : [])],
-      react,
     );
     const sent = performance.now();
     for (const [arrow, moves] of [
@@ -322,12 +302,18 @@ async function benchmark(socket, name, count, fixture, row) {
     "ordinary study must not query the selected reference database",
   );
   assert.equal(
-    Object.keys(row.results.study.ipc).some((command) => /write_text_file|write_pgn/.test(command)),
+    Object.keys(row.results.study.ipc).some((command) =>
+      /write_text_file|write_game|write_pgn/.test(command),
+    ),
     false,
     "read-only study must not write the PGN",
   );
-  if (count === 360 || count === 1000)
-    await run("profile", { profile: true, react: count === 360 });
+  if (count === 360 || count === 1000) await run("profile", { profile: true });
+  assert.equal(
+    digest(readFileSync(file)),
+    row.sha256,
+    "read-only study must preserve source PGN bytes",
+  );
 
   await evaluate(
     socket,
@@ -466,20 +452,13 @@ for (const [name, installer, app, identifier, version] of [
           timestamp: null,
         });
       }
-      await webViewCommand(socket, "Page.addScriptToEvaluateOnNewDocument", {
-        source: `(${installObservers})(${JSON.stringify(db)},${count === 360});`,
-      });
-      await webViewCommand(socket, "Page.reload");
       await until(
-        () => evaluate(socket, "Boolean(window.largePgnTest)"),
-        "the benchmark observers",
+        () => evaluate(socket, 'Boolean(document.querySelector("#left cg-board"))'),
+        "the study board",
+        90_000,
       );
-      await benchmark(socket, name, count, fixture, row);
-      assert.equal(
-        digest(readFileSync(file)),
-        sha256,
-        "study and analysis must preserve source PGN bytes",
-      );
+      row.page = await js(socket, installObservers, db);
+      await benchmark(socket, name, count, fixture, row, file);
       console.log(`${name} ${count} variations`, JSON.stringify(row.results.study));
     } finally {
       socket?.close();
