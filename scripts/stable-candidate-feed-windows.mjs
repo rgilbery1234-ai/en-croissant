@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { createReadStream, readFileSync, statSync } from "node:fs";
 import { createServer as proxyServer } from "node:http";
@@ -85,11 +86,13 @@ export async function stageStableFeed(folder, manifest, installer) {
   );
 
   run("x509", "-in", "root.pem", "-outform", "DER", "-out", "root.cer");
-  const root = join(folder, "root.cer").replaceAll("'", "''");
-  const thumbprint = powershell(
-    `(Import-Certificate -FilePath '${root}' -CertStoreLocation Cert:\\CurrentUser\\Root).Thumbprint`,
-  );
-  assert.match(thumbprint, /^[A-Fa-f0-9]{40}$/);
+  const root = join(folder, "root.cer");
+  const thumbprint = createHash("sha1").update(readFileSync(root)).digest("hex");
+  // The current-user root store opens a consent dialog in unattended runs.
+  // This machine store belongs to the disposable Actions VM.
+  const certutil = (...args) =>
+    execFileSync("certutil.exe", args, { encoding: "utf8", timeout: 30_000 });
+  certutil("-f", "-addstore", "Root", root);
   const requests = { manifest: 0, installer: 0 };
   let active = false;
   const sockets = new Set();
@@ -144,7 +147,7 @@ export async function stageStableFeed(folder, manifest, installer) {
   function close() {
     for (const server of [proxy, feed]) server.close();
     for (const socket of sockets) socket.destroy();
-    powershell(`Remove-Item 'Cert:\\CurrentUser\\Root\\${thumbprint}'`);
+    certutil("-delstore", "Root", thumbprint);
   }
   try {
     await once(feed.listen(0, "127.0.0.1"), "listening");
