@@ -91,15 +91,22 @@ async function snapshot() {
 const readSettings = (socket) =>
   browser(
     socket,
-    (keys) => Object.fromEntries(keys.map((key) => [key, JSON.parse(localStorage.getItem(key))])),
+    (keys) =>
+      Object.fromEntries(
+        keys.map((key) => {
+          const value = localStorage.getItem(key);
+          return [key, key === "mantine-color-scheme" ? value : JSON.parse(value)];
+        }),
+      ),
     Object.keys(populated),
   );
 const seedSettings = (socket) =>
   browser(
     socket,
     (settings) => {
-      for (const [key, value] of Object.entries(settings))
-        localStorage.setItem(key, JSON.stringify(value));
+      for (const [key, value] of Object.entries(settings)) {
+        localStorage.setItem(key, key === "mantine-color-scheme" ? value : JSON.stringify(value));
+      }
       return true;
     },
     populated,
@@ -390,8 +397,7 @@ async function navigate(socket) {
 }
 
 function approveRestart() {
-  return (
-    powershell(`
+  const command = `
     Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
     $ui = [System.Windows.Automation.AutomationElement]
     $nameCondition = [System.Windows.Automation.PropertyCondition]::new($ui::NameProperty, "Restart Chessora")
@@ -404,7 +410,12 @@ function approveRestart() {
       $yes.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
       Write-Output 'approved'
     }
-  `) === "approved"
+  `;
+  return (
+    execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", command], {
+      encoding: "utf8",
+      timeout: 30_000,
+    }).trim() === "approved"
   );
 }
 
