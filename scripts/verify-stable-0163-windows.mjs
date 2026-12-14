@@ -396,27 +396,31 @@ async function navigate(socket) {
   };
 }
 
-function approveRestart() {
-  const command = `
-    Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
-    $ui = [System.Windows.Automation.AutomationElement]
-    $nameCondition = [System.Windows.Automation.PropertyCondition]::new($ui::NameProperty, "Restart Chessora")
-    $window = $ui::RootElement.FindFirst([System.Windows.Automation.TreeScope]::Children, $nameCondition)
-    if (-not $window) { return }
-    if (-not (Get-Process -Id $window.Current.ProcessId -ErrorAction SilentlyContinue | Where-Object ProcessName -eq 'chessora')) { return }
-    $yesCondition = [System.Windows.Automation.PropertyCondition]::new($ui::NameProperty, "Yes")
-    $yes = $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $yesCondition)
-    if ($yes) {
-      $yes.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-      Write-Output 'approved'
-    }
-  `;
-  return (
-    execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", command], {
-      encoding: "utf8",
-      timeout: 30_000,
-    }).trim() === "approved"
-  );
+async function automateRestartPrompt(socket) {
+  await browser(socket, () => {
+    window.releaseConfirmationCount = 0;
+    const nativeFetch = window.fetch;
+    window.fetch = function (input, options) {
+      const url = new URL(input instanceof Request ? input.url : input, location.href);
+      const ipc = url.protocol === "ipc:" || url.hostname === "ipc.localhost";
+      if (ipc && decodeURIComponent(url.pathname) === "/plugin:dialog|ask") {
+        const args = JSON.parse(options.body);
+        if (
+          args.title === "Restart Chessora" &&
+          args.message === "Install the verified Chessora update and restart now?"
+        ) {
+          const accepted = ++window.releaseConfirmationCount === 2;
+          return Promise.resolve(
+            new Response(JSON.stringify(accepted), {
+              headers: { "Tauri-Response": "ok", "Content-Type": "application/json" },
+            }),
+          );
+        }
+      }
+      return nativeFetch.call(this, input, options);
+    };
+    return true;
+  });
 }
 
 const source = join(work, full ? "Lumbra.duckdb" : "fixture.pgn");
@@ -548,8 +552,16 @@ try {
     await click(socket, '[role="dialog"] button', "Download and install");
     await waitText(socket, "Download verified. Chessora is ready to install the update.");
     assert.equal(await invoke(socket, "plugin:app|version", {}), previous);
+    // Drive only the confirmation response in this disposable WebView. Startup,
+    // signature verification, file saving, installation and restart use native code.
+    await automateRestartPrompt(socket);
     await click(socket, '[role="dialog"] button', "Install and restart");
-    await until(approveRestart, "native Restart Chessora confirmation");
+    await until(
+      () => evaluate(socket, "window.releaseConfirmationCount === 1"),
+      "the declined restart prompt",
+    );
+    assert.equal(await invoke(socket, "plugin:app|version", {}), previous);
+    await click(socket, '[role="dialog"] button', "Install and restart");
     await until(
       () => {
         const version = powershell(
@@ -572,6 +584,7 @@ try {
       from: previous,
       to: next,
       signatureVerified: true,
+      confirmation: "decline and approval supplied by the test driver",
       automaticRestart: true,
     };
   });
