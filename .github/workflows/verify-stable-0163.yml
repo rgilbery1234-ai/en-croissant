@@ -1,0 +1,81 @@
+name: Verify the signed v0.16.3 upgrade with existing data
+on:
+  push:
+    branches: [feature/verify-v0.16.3-stable]
+    paths:
+      - ".github/workflows/verify-stable-0163.yml"
+      - "scripts/verify-stable-0163-windows.mjs"
+      - "scripts/stable-candidate-feed-windows.mjs"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  upgrade:
+    if: github.repository == 'rgilbery1234-ai/en-croissant' && github.ref_name == 'feature/verify-v0.16.3-stable'
+    runs-on: windows-2022
+    timeout-minutes: 245
+    strategy:
+      fail-fast: false
+      matrix:
+        dataset: [fixture, gigabase]
+    permissions:
+      # GitHub limits draft release assets to callers with push access.
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: "10.32.1"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Fetch the approved Stable bootstrap and Stockfish
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          curl.exe -fsSL --retry 3 -o baseline.exe https://github.com/rgilbery1234-ai/en-croissant/releases/download/chessora-v0.16.2/Chessora_0.16.2_x64-setup.exe
+          if ((Get-FileHash baseline.exe -Algorithm SHA256).Hash -ne '012FA29A3FC01F0DCB504AD4F7589A632E31D3FBD85095E2DC74475F0DC13F3F') { throw 'Baseline installer checksum mismatch.' }
+          curl.exe -fsSL --retry 3 -o stockfish.zip https://github.com/official-stockfish/Stockfish/releases/download/sf_17.1/stockfish-windows-x86-64-sse41-popcnt.zip
+          Expand-Archive stockfish.zip
+          $engine = Get-ChildItem stockfish -Recurse -File -Filter '*.exe' | Select-Object -First 1
+          if (-not $engine) { throw 'Stockfish executable missing.' }
+          "STABLE_VERIFY_ENGINE=$($engine.FullName)" >> $env:GITHUB_ENV
+      - name: Fetch the signed candidate from its draft release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $tag = 'chessora-v0.16.3'
+          $deadline = (Get-Date).AddMinutes(15)
+          $PSNativeCommandUseErrorActionPreference = $false
+          do {
+            $info = gh release view $tag --repo $env:GITHUB_REPOSITORY --json assets,isDraft 2>$null
+            if ($LASTEXITCODE -eq 0) {
+              $release = $info | ConvertFrom-Json
+              if (-not $release.isDraft) { throw 'The signed candidate must still be a draft.' }
+              if ($release.assets.name -contains 'SHA256SUMS.txt' -and $release.assets.name -contains 'SOURCE-COMMIT.txt') { break }
+            }
+            Start-Sleep -Seconds 20
+          } while ((Get-Date) -lt $deadline)
+          $PSNativeCommandUseErrorActionPreference = $true
+          gh release download $tag --repo $env:GITHUB_REPOSITORY --dir signed --pattern latest.json --pattern 'Chessora_0.16.3_x64-setup.exe' --pattern 'SHA256SUMS.txt' --pattern 'SOURCE-COMMIT.txt'
+          $commit = (Get-Content signed/SOURCE-COMMIT.txt -Raw).Trim()
+          git fetch --no-tags origin refs/tags/chessora-v0.16.3
+          if ($commit -ne (git rev-parse 'FETCH_HEAD^{commit}')) { throw 'Candidate source mismatch.' }
+          $checksums = Get-Content signed/SHA256SUMS.txt -Raw
+          foreach ($name in @('latest.json', 'Chessora_0.16.3_x64-setup.exe')) {
+            if (-not $checksums.Contains("$((Get-FileHash "signed/$name").Hash)  $name")) { throw "Candidate asset checksum mismatch for $name." }
+          }
+      - name: Verify a native signed upgrade under an 8 GiB process-tree cap
+        run: node scripts/verify-stable-0163-windows.mjs ${{ matrix.dataset }} signed baseline.exe "$env:STABLE_VERIFY_ENGINE"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stable-0163-${{ matrix.dataset }}
+          path: stable-verification/
+          if-no-files-found: ignore
