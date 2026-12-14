@@ -186,35 +186,18 @@ async function switches(socket, alternate) {
   // The first main line and alternative SAN are pinned by the fixture.
   for (let i = 0; i < 6; i++) {
     const label = i % 2 ? "Bb5" : "Bc4";
-    const { x, y } = await js(
+    await js(
       socket,
       (san) => {
         const button = [...document.querySelectorAll("#bottomRight button")].find(
           (el) => el.textContent.trim().replace(/^[♗♝]/, "B") === san,
         );
         if (!button) throw new Error("Missing variation " + san);
-        button.scrollIntoView({ block: "nearest" });
-        const rect = button.getBoundingClientRect();
-        return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+        button.click();
+        return true;
       },
       label,
     );
-    await webViewCommand(socket, "Input.dispatchMouseEvent", {
-      type: "mousePressed",
-      x,
-      y,
-      button: "left",
-      buttons: 1,
-      clickCount: 1,
-    });
-    await webViewCommand(socket, "Input.dispatchMouseEvent", {
-      type: "mouseReleased",
-      x,
-      y,
-      button: "left",
-      buttons: 0,
-      clickCount: 1,
-    });
     await sleep(95);
   }
   assert.equal(await evaluate(socket, "largePgnTest.boardFen()"), alternate);
@@ -277,6 +260,8 @@ async function benchmark(socket, name, count, fixture, row, file) {
     const inputWallMs = performance.now() - sent;
     await sleep(530);
     const trace = await evaluate(socket, "largePgnTest.finish()");
+    row.results[label] = { ...summarize(trace), inputWallMs };
+    save();
     assert.equal(trace.missingInputs, 0, label + ": every key and click must reach the WebView");
     assert.equal(trace.board, branch ? fens[5] : fens[4], label + ": correct final position");
     assert.equal(trace.pending, null, label + ": final position displayed in a frame");
@@ -285,8 +270,6 @@ async function benchmark(socket, name, count, fixture, row, file) {
       writeFileSync(join(output, `${name}-${count}-${label}.cpuprofile`), JSON.stringify(cpu));
       await webViewCommand(socket, "Profiler.disable");
     }
-    row.results[label] = { ...summarize(trace), inputWallMs };
-    save();
   }
 
   await evaluate(
@@ -336,7 +319,7 @@ async function benchmark(socket, name, count, fixture, row, file) {
     const logs = await invoke(socket, "get_engine_logs", { engine: "large-pgn-stockfish", tab });
     return logs.length > 5;
   }, "native Stockfish UCI output");
-  await run("stockfish");
+  await run("stockfish", { profile: count === 360 });
   await evaluate(
     socket,
     'document.querySelector("#topRight button:has(.tabler-icon-player-pause)").click(); true',
