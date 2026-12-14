@@ -1,0 +1,81 @@
+name: Native Windows large PGN navigation
+on:
+  push:
+    branches: [feature/large-pgn-navigation]
+    paths:
+      - "src/**"
+      - "scripts/large-pgn-fixture.mjs"
+      - "scripts/test-large-pgn-windows.mjs"
+      - ".github/workflows/large-pgn-navigation.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    if: github.repository == 'rgilbery1234-ai/en-croissant' && github.ref_name == 'feature/large-pgn-navigation'
+    runs-on: windows-2022
+    timeout-minutes: 65
+    env:
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: "false"
+      BASELINE_ONLY: ${{ contains(github.event.head_commit.message || '', '[profile baseline]') }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: "10.32.1"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: dtolnay/rust-toolchain@stable
+        if: env.BASELINE_ONLY != 'true'
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: swatinem/rust-cache@v2
+        if: env.BASELINE_ONLY != 'true'
+        with:
+          workspaces: ./src-tauri -> target
+          cache-on-failure: true
+      - run: pnpm lint:ci
+        if: env.BASELINE_ONLY != 'true'
+      - run: pnpm test
+        if: env.BASELINE_ONLY != 'true'
+      - run: ./scripts/prepare-database-tools.ps1
+        if: env.BASELINE_ONLY != 'true'
+      - name: Build the isolated Windows candidate
+        if: env.BASELINE_ONLY != 'true'
+        run: pnpm tauri build --target x86_64-pc-windows-msvc --bundles nsis -- --locked
+      - name: Fetch verified baseline packages and Stockfish
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          curl.exe -fsSL --retry 3 -o upstream.exe https://github.com/franciscoBSalgueiro/en-croissant/releases/download/v0.15.1/en-croissant_0.15.1_x64-setup.exe
+          if ((Get-FileHash upstream.exe).Hash -ne '47e09ae4bf6db2f41bca4f82c23efc578148bbbcc91fa114300cb8f65f8a0219') { throw 'Upstream checksum mismatch.' }
+          curl.exe -fsSL --retry 3 -o stable.exe https://github.com/rgilbery1234-ai/en-croissant/releases/download/chessora-v0.16.2/Chessora_0.16.2_x64-setup.exe
+          if ((Get-FileHash stable.exe).Hash -ne '012FA29A3FC01F0DCB504AD4F7589A632E31D3FBD85095E2DC74475F0DC13F3F') { throw 'Stable checksum mismatch.' }
+          curl.exe -fsSL --retry 3 -o stockfish.zip https://github.com/official-stockfish/Stockfish/releases/download/sf_17.1/stockfish-windows-x86-64-sse41-popcnt.zip
+          Expand-Archive stockfish.zip
+          $engine = Get-ChildItem stockfish -Recurse -File -Filter '*.exe' | Select-Object -First 1
+          if (-not $engine) { throw 'Stockfish executable missing.' }
+          "LARGE_PGN_ENGINE=$($engine.FullName)" >> $env:GITHUB_ENV
+      - name: Compare native Tauri navigation under an 8 GiB process-tree cap
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $arguments = @('upstream.exe', 'stable.exe', $env:LARGE_PGN_ENGINE)
+          if ($env:BASELINE_ONLY -ne 'true') {
+            $arguments += 'src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/Chessora_0.16.2_x64-setup.exe'
+          }
+          node scripts/test-large-pgn-windows.mjs @arguments
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: large-pgn-windows-measurements
+          path: large-pgn-results/
