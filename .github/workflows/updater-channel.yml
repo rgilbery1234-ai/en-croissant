@@ -1,0 +1,102 @@
+name: Publish the verified Chessora Stable manifest
+on:
+  push:
+    tags: ['chessora-v*-channel.*']
+permissions:
+  contents: read
+concurrency:
+  group: chessora-stable-release
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: >-
+      github.repository == 'rgilbery1234-ai/en-croissant' &&
+      vars.CHESSORA_STABLE_RELEASES_ENABLED == 'true' &&
+      vars.CHESSORA_UPDATER_PUBLIC_KEY != ''
+    environment: chessora-stable
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CHESSORA_UPDATER_PUBLIC_KEY: ${{ vars.CHESSORA_UPDATER_PUBLIC_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify the publicly downloadable release
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$GITHUB_REF_NAME" =~ ^(chessora-v([0-9]+\.[0-9]+\.[0-9]+))-channel\.[0-9]+$ ]]; then
+            echo 'Expected a channel tag such as chessora-v0.15.8-channel.1.'
+            exit 1
+          fi
+          tag="${BASH_REMATCH[1]}"
+          version="${BASH_REMATCH[2]}"
+          verified_ref="refs/chessora-release/$tag"
+          git fetch --no-tags origin "refs/tags/$tag:$verified_ref"
+          test "$(git cat-file -t "$verified_ref")" = tag
+          git checkout --detach "$verified_ref^{commit}"
+          test "$(node scripts/updater-release.mjs version)" = "$version"
+          assets="$RUNNER_TEMP/chessora-channel"
+          mkdir -p "$assets"
+          installer="Chessora_${version}_x64-setup.exe"
+          release_url="https://github.com/rgilbery1234-ai/en-croissant/releases/download/$tag"
+          for asset in latest.json RELEASE-NOTES.md "$installer" "$installer.sig"; do
+            curl -fsSL --retry 3 --output "$assets/$asset" "$release_url/$asset"
+          done
+          node scripts/updater-release.mjs manifest stable "$tag" "$assets/$installer" "$assets/RELEASE-NOTES.md" "$assets/verified.json"
+          node - "$assets" <<'JS'
+          const assert = require('node:assert/strict');
+          const read = require('node:fs').readFileSync;
+          const [folder] = process.argv.slice(2);
+          const source = JSON.parse(read(folder + '/latest.json'));
+          const verified = JSON.parse(read(folder + '/verified.json'));
+          assert.ok(Number.isFinite(Date.parse(source.pub_date)));
+          delete source.pub_date;
+          delete verified.pub_date;
+          assert.deepEqual(source, verified);
+          JS
+      - name: Publish and check the Stable pointer
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          assets="$RUNNER_TEMP/chessora-channel"
+          pointer_url='https://github.com/rgilbery1234-ai/en-croissant/releases/download/chessora-stable/latest.json'
+          if ! gh release view chessora-stable --json isDraft > "$assets/pointer.json" 2>"$assets/pointer-error.txt"; then
+            grep -Fx 'release not found' "$assets/pointer-error.txt"
+            gh release create chessora-stable --verify-tag --draft --prerelease --latest=false \
+              --title 'Chessora Stable update feed' \
+              --notes 'Chessora reads latest.json from this release to find the current signed Windows x64 update.'
+            gh release view chessora-stable --json isDraft > "$assets/pointer.json"
+          fi
+          if jq -e .isDraft "$assets/pointer.json" >/dev/null; then
+            gh release upload chessora-stable "$assets/latest.json" --clobber
+            gh release edit chessora-stable --draft=false --prerelease --latest=false
+          else
+            curl -fsSL --retry 3 --output "$assets/previous.json" "$pointer_url"
+            if cmp -s "$assets/latest.json" "$assets/previous.json"; then
+              echo 'The verified manifest is already live.'
+              exit 0
+            fi
+            node --input-type=module - "$assets" <<'JS'
+          import assert from 'node:assert/strict';
+          import { readFileSync } from 'node:fs';
+          const [folder] = process.argv.slice(2);
+          const current = JSON.parse(readFileSync(folder + '/previous.json')).version;
+          const next = JSON.parse(readFileSync(folder + '/latest.json')).version;
+          const earlier = current.split('.').map(Number);
+          const later = next.split('.').map(Number);
+          const difference = later.findIndex((n, i) => n !== earlier[i]);
+          assert.ok(difference >= 0 && later[difference] > earlier[difference], 'The channel must advance to a newer version.');
+          JS
+            gh release upload chessora-stable "$assets/latest.json" --clobber
+          fi
+          curl -fsSL --retry 4 --retry-all-errors --output "$assets/public.json" "$pointer_url"
+          cmp "$assets/latest.json" "$assets/public.json"

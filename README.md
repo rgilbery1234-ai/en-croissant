@@ -1,3 +1,7 @@
+# Chessora
+
+Chessora is based on En Croissant v0.15.1 by Francisco Salgueiro and contributors. See [the Chessora baseline and Windows installation notes](docs/BASELINE.md).
+
 <br />
 <div align="center">
   <a href="https://github.com/franciscoBSalgueiro/en-croissant">

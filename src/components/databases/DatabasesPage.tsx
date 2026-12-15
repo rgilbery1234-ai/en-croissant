@@ -27,7 +27,7 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { basename } from "@tauri-apps/api/path";
 import { open as openDialog, save } from "@tauri-apps/plugin-dialog";
 import { useAtom } from "jotai";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import useSWR from "swr";
 import type { DatabaseInfo } from "@/bindings";
@@ -45,6 +45,8 @@ import ConfirmModal from "../common/ConfirmModal";
 import GenericCard from "../common/GenericCard";
 import OpenFolderButton from "../common/OpenFolderButton";
 import AddDatabase from "./AddDatabase";
+import NoveltyFilterControl from "./NoveltyFilterControl";
+import OpeningIndexControl from "./OpeningIndexControl";
 import { PlayerSearchInput } from "./PlayerSearchInput";
 
 export default function DatabasesPage() {
@@ -98,7 +100,6 @@ export default function DatabasesPage() {
   const [exportLoading, setExportLoading] = useState(false);
 
   function changeReferenceDatabase(file: string) {
-    commands.clearGames();
     if (file === referenceDatabase) {
       setReferenceDatabase(null);
     } else {
@@ -338,6 +339,16 @@ export default function DatabasesPage() {
                       setDatabases={mutate}
                     />
 
+                    <OpeningIndexControl
+                      key={selectedDatabase.file}
+                      file={selectedDatabase.file}
+                      gameCount={selectedDatabase.game_count}
+                    />
+                    <NoveltyFilterControl
+                      key={`novelty:${selectedDatabase.file}`}
+                      file={selectedDatabase.file}
+                    />
+
                     <Divider variant="dashed" label={t("Common.Data")} />
                     <Group grow>
                       <Stack gap={0} justify="center" ta="center">
@@ -482,12 +493,22 @@ function GeneralSettings({
 
   const [debouncedTitle] = useDebouncedValue(title, 300);
   const [debouncedDescription] = useDebouncedValue(description, 300);
+  const submitted = useRef({ title, description });
 
   useEffect(() => {
+    const titleChanged = debouncedTitle !== submitted.current.title;
+    const descriptionChanged = debouncedDescription !== submitted.current.description;
+    if (!titleChanged && !descriptionChanged) return;
+
+    submitted.current = { title: debouncedTitle, description: debouncedDescription };
     commands
-      .editDbInfo(selectedDatabase.file, debouncedTitle ?? null, debouncedDescription ?? null)
+      .editDbInfo(
+        selectedDatabase.file,
+        titleChanged ? debouncedTitle : null,
+        descriptionChanged ? debouncedDescription : null,
+      )
       .then(() => mutate());
-  }, [debouncedTitle, debouncedDescription]);
+  }, [debouncedTitle, debouncedDescription, selectedDatabase.file, mutate]);
 
   return (
     <>

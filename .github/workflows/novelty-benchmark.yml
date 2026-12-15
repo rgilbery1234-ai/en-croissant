@@ -1,0 +1,86 @@
+name: Native novelty filter benchmark
+on:
+  push:
+    branches: [feature/instant-novelty]
+    paths:
+      - 'src/**'
+      - 'src-tauri/**'
+      - 'scripts/test-live-repertoire-windows.mjs'
+      - '.github/workflows/novelty-benchmark.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: novelty-benchmark-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  measure:
+    if: github.repository == 'rgilbery1234-ai/en-croissant'
+    runs-on: windows-2022
+    timeout-minutes: 270
+    strategy:
+      fail-fast: false
+      matrix:
+        dataset: [fixture, gigabase]
+    env:
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.32.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: ./src-tauri -> target
+          cache-on-failure: true
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint:ci
+      - run: pnpm test
+      - run: ./scripts/prepare-database-tools.ps1
+      - name: Build an isolated native test package
+        run: pnpm tauri build --target x86_64-pc-windows-msvc --bundles nsis -- --locked
+      - name: Run the native Rust regression suite
+        if: matrix.dataset == 'fixture'
+        run: cargo test --locked --release --target x86_64-pc-windows-msvc --manifest-path src-tauri/Cargo.toml
+      - name: Verify the v0.16.1 baseline and prepare Stockfish
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          curl.exe -fsSL --retry 3 -o baseline.exe https://github.com/rgilbery1234-ai/en-croissant/releases/download/chessora-v0.16.1/Chessora_0.16.1_x64-setup.exe
+          if ((Get-FileHash baseline.exe -Algorithm SHA256).Hash -ne 'D964993D77F51724EA8D57BBC2D121DE0FE717701613E144177E5653D00E7348') {
+            throw 'The released baseline package failed checksum verification.'
+          }
+          curl.exe -fsSL --retry 3 -o stockfish.zip https://github.com/official-stockfish/Stockfish/releases/download/sf_17.1/stockfish-windows-x86-64-sse41-popcnt.zip
+          Expand-Archive stockfish.zip
+          $engine = Get-ChildItem stockfish -Recurse -File -Filter '*.exe' | Select-Object -First 1
+          if (-not $engine) { throw 'Stockfish executable missing.' }
+          "LIVE_BENCH_ENGINE=$($engine.FullName)" >> $env:GITHUB_ENV
+      - name: Benchmark native moves and preserve the installed opening index
+        run: node scripts/test-live-repertoire-windows.mjs baseline.exe src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/Chessora_0.16.2_x64-setup.exe ${{ matrix.dataset }} results novelty
+      - name: Compare both Bloom layouts at 1%, 0.1% and 0.01%
+        if: ${{ !cancelled() && matrix.dataset == 'gigabase' }}
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:CHESSORA_NOVELTY_BENCH_DB = Join-Path $env:RUNNER_TEMP 'Live repertoire test\baseline.db3'
+          if (Test-Path $env:CHESSORA_NOVELTY_BENCH_DB) {
+            $env:CHESSORA_NOVELTY_BENCH_REPORT = Join-Path $PWD 'results\bloom-layouts.json'
+            cargo test --locked --release --target x86_64-pc-windows-msvc --manifest-path src-tauri/Cargo.toml measure_novelty_designs -- --ignored --nocapture
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: novelty-${{ matrix.dataset }}
+          path: results/
+          if-no-files-found: warn
