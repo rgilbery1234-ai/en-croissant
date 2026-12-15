@@ -15,6 +15,7 @@ import {
   memo,
   useCallback,
   useContext,
+  useRef,
   useState,
   useSyncExternalStore,
 } from "react";
@@ -70,7 +71,7 @@ function RepertoireMoveMenu({ path, file, game }: { path: number[]; file: string
       {roles.map(([role, label]) => (
         <Menu.Item
           key={role}
-          role="menuitemradio"
+          renderRoot={(props) => <button {...props} role="menuitemradio" />}
           aria-checked={current === role}
           rightSection={current === role && <IconCheck size="0.875rem" aria-hidden />}
           onClick={() => setRepertoireMoveRole(path, role)}
@@ -138,6 +139,7 @@ function CompleteMoveCell({
   const isWhite = halfMoves % 2 === 1;
   const hasNumber = !tableLayout && halfMoves > 0 && (first || isWhite);
   const [open, setOpen] = useState(false);
+  const keyboardMenuTarget = useRef<HTMLElement | null>(null);
   const currentTab = useAtomValue(currentTabAtom);
   const tabFile = getTabFile(currentTab);
 
@@ -158,6 +160,7 @@ function CompleteMoveCell({
         if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
           event.preventDefault();
           event.stopPropagation();
+          keyboardMenuTarget.current = event.currentTarget.parentElement;
           setOpen(true);
         }
       }}
@@ -187,7 +190,18 @@ function CompleteMoveCell({
       >
         {hasNumber && `${moveNumber.toString()}${isWhite ? "." : "..."}`}
         {open && button ? (
-          <Menu opened={open} onChange={setOpen} width={230}>
+          <Menu
+            opened={open}
+            onChange={(opened) => {
+              const target = keyboardMenuTarget.current;
+              if (!opened && target) {
+                keyboardMenuTarget.current = null;
+                requestAnimationFrame(() => target.querySelector("button")?.focus());
+              }
+              setOpen(opened);
+            }}
+            width={230}
+          >
             <Menu.Target>{button}</Menu.Target>
 
             <Portal>
