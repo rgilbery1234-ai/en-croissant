@@ -109,13 +109,10 @@ async function menu(socket, san, keyboard = false) {
         socket,
         (wanted, useKeyboard) => {
           const symbols = { "♗": "B", "♝": "B", "♘": "N", "♞": "N" };
-          const button = [...document.querySelectorAll("#bottomRight button")].find(
-            (item) =>
-              item.textContent
-                .trim()
-                .replace(/^[♗♝♘♞]/, (piece) => symbols[piece])
-                .replace(/[?!]+$/, "") === wanted,
-          );
+          const button = [...document.querySelectorAll("#bottomRight button")].find((item) => {
+            const caption = item.textContent.trim().replace(/^[♗♝♘♞]/, (piece) => symbols[piece]);
+            return caption.startsWith(wanted) && !/[a-z0-9]/i.test(caption.slice(wanted.length));
+          });
           if (!button) return false;
           if (useKeyboard) button.focus();
           else button.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, button: 2 }));
@@ -386,6 +383,22 @@ for (const [index, test] of [firstLaunch, secondLaunch].entries()) {
     assert.equal(await invoke(socket, "plugin:app|version", {}), "0.16.4");
     await test(socket);
     await sleep(5500);
+  } catch (error) {
+    report.failure = String(error);
+    if (socket) {
+      const details = await evaluate(
+        socket,
+        `({
+        practice: document.querySelector("#topRight")?.innerText.slice(0, 1000),
+        moves: [...document.querySelectorAll("#bottomRight button")]
+          .slice(0, 30).map((button) => button.textContent.trim()).filter(Boolean),
+      })`,
+      ).catch(() => undefined);
+      report.details = details;
+      if (details) console.log("Native test panel", JSON.stringify(details));
+    }
+    save();
+    throw error;
   } finally {
     socket?.close();
     writeFileSync(stop, "");
