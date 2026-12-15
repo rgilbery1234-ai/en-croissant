@@ -17,6 +17,7 @@ jobs:
       vars.CHESSORA_UPDATER_PUBLIC_KEY != ''
     environment: chessora-stable
     permissions:
+      actions: read
       contents: write
     runs-on: windows-2022
     timeout-minutes: 90
@@ -62,6 +63,22 @@ jobs:
           git for-each-ref --format="%(contents)" $verifiedRef | Set-Content "$env:RUNNER_TEMP/chessora-release-notes.txt"
           "CHESSORA_VERSION=$version" >> $env:GITHUB_ENV
           "CHESSORA_TAG=$tag" >> $env:GITHUB_ENV
+      - name: Verify the approved v0.16.4 test results apply to this source
+        if: env.CHESSORA_VERSION == '0.16.4'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $tested = '416b75007533404fb60a82044091b2f514bef7cf'
+          $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/49582889087" | ConvertFrom-Json
+          if ($run.conclusion -ne 'success' -or $run.head_sha -ne $tested -or
+              $run.path -ne '.github/workflows/alternative-move-training.yml') {
+            throw 'The approved v0.16.4 Windows tests could not be verified.'
+          }
+          git fetch --no-tags origin $tested
+          git diff --exit-code $tested HEAD -- . ':(exclude).github/workflows/updater-stable.yml'
+          Write-Output 'Reusing the approved v0.16.4 lint, unit and native Windows results from run 49582889087.'
       - uses: pnpm/action-setup@v4
         with:
           version: 10.32.1
@@ -77,7 +94,9 @@ jobs:
           workspaces: ./src-tauri -> target
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint:ci
+        if: env.CHESSORA_VERSION != '0.16.4'
       - run: pnpm test
+        if: env.CHESSORA_VERSION != '0.16.4'
       - run: ./scripts/prepare-database-tools.ps1
       - name: Build and sign the NSIS installer
         shell: pwsh
