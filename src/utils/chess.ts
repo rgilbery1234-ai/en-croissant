@@ -8,6 +8,7 @@ import { commands, type Outcome, type Score, type Token } from "@/bindings";
 import { ANNOTATION_INFO, isBasicAnnotation, NAG_INFO } from "./annotation";
 import { parseSanOrUci, positionFromFen } from "./chessops";
 import { harmonicMean, isPrefix, mean } from "./misc";
+import { takeRepertoireMoveRole } from "./repertoireMoveRoles";
 import { formatScore, getAccuracy, getCPLoss, INITIAL_SCORE } from "./score";
 import {
     createNode,
@@ -71,7 +72,7 @@ export function getMoveText(
             for (const annotation of tree.annotations) {
                 if (annotation === "") continue;
                 moveText += isBasicAnnotation(annotation)
-                    ? tree.annotations
+                    ? annotation
                     : ` $${ANNOTATION_INFO[annotation].nag}`;
             }
         }
@@ -82,6 +83,9 @@ export function getMoveText(
         let content = "{";
 
         if (opt.extraMarkups) {
+            if (tree.trainingRole) {
+                content += `[%chessora_training ${tree.trainingRole}] `;
+            }
             if (tree.score !== null) {
                 if (tree.score.value.type === "cp") {
                     content += `[%eval ${formatScore(tree.score.value)}] `;
@@ -365,7 +369,9 @@ function innerParsePGN(tokens: Token[], fen: string = INITIAL_FEN, halfMoves = 0
         const token = tokens[i];
 
         if (token.type === "Comment") {
-            const comment = parseComment(token.value);
+            const { role, text } = takeRepertoireMoveRole(token.value);
+            const comment = parseComment(root.move ? text : token.value);
+            if (root.move && role) root.trainingRole = role;
 
             if (comment.evaluation) {
                 if (isPawns(comment.evaluation)) {
@@ -401,7 +407,8 @@ function innerParsePGN(tokens: Token[], fen: string = INITIAL_FEN, halfMoves = 0
             }
 
             // Strip [%timestamp N] annotations (chess.com export format) from comment text
-            root.comment = comment.text.replace(/\s?\[%timestamp\s+\d+\]\s?/g, " ").trim();
+            const prose = comment.text.replace(/\s?\[%timestamp\s+\d+\]\s?/g, " ").trim();
+            if (!role || !root.move || prose) root.comment = prose;
         } else if (token.type === "ParenOpen") {
             const variation = [];
             let subvariations = 0;

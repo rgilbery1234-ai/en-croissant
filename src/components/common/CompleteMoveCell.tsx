@@ -1,6 +1,7 @@
 import { ActionIcon, Box, Menu, Portal, Text, Tooltip } from "@mantine/core";
 import {
   IconArrowsJoin,
+  IconCheck,
   IconChevronsUp,
   IconChevronUp,
   IconCopy,
@@ -8,7 +9,7 @@ import {
   IconX,
 } from "@tabler/icons-react";
 import equal from "fast-deep-equal";
-import { useAtomValue } from "jotai";
+import { useAtomValue, useSetAtom } from "jotai";
 import {
   createContext,
   memo,
@@ -19,10 +20,23 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 import Comment from "@/components/common/Comment";
-import { currentTabAtom } from "@/state/atoms";
+import {
+  currentPracticeTabAtom,
+  currentTabAtom,
+  currentTabSelectedAtom,
+  moveTrainingPromptAtom,
+  moveTrainingRequestAtom,
+  practiceStateAtom,
+} from "@/state/atoms";
 import type { Annotation } from "@/utils/annotation";
 import { hasMorePriority, stripClock } from "@/utils/chess";
-import { getTabFile } from "@/utils/tabs";
+import {
+  isRepertoireTurn,
+  primaryMoveIndex,
+  repertoireMoveRole,
+  savedMoveAtPath,
+} from "@/utils/repertoireMoveRoles";
+import { getTabFile, getTabGameNumber } from "@/utils/tabs";
 import MoveCell from "./MoveCell";
 import type { createNotationSelection } from "./notationStore";
 import { TreeStateContext } from "./TreeStateContext";
@@ -31,6 +45,54 @@ export const NotationContext = createContext<{
   subscribeToMove: ReturnType<typeof createNotationSelection>;
   transpositions: Map<string, number[]> | null;
 } | null>(null);
+
+function RepertoireMoveMenu({ path, file, game }: { path: number[]; file: string; game: number }) {
+  const { t } = useTranslation();
+  const store = useContext(TreeStateContext)!;
+  const setRequest = useSetAtom(moveTrainingRequestAtom);
+  const setPanel = useSetAtom(currentTabSelectedAtom);
+  const setPracticeTab = useSetAtom(currentPracticeTabAtom);
+  const prompt = useAtomValue(moveTrainingPromptAtom);
+  const classicReview = useAtomValue(practiceStateAtom);
+  const { root, headers, setRepertoireMoveRole } = store.getState();
+  const saved = savedMoveAtPath(root, path);
+  if (!saved || !isRepertoireTurn(saved.parent, headers.orientation || "white")) return null;
+  const current = repertoireMoveRole(saved.node, saved.index, primaryMoveIndex(saved.parent));
+  const roles = [
+    ["primary", t("Board.Practice.PrimaryMove", "Primary repertoire move")],
+    ["alternative", t("Board.Practice.AlternativeMove", "Trainable alternative")],
+    ["study", t("Board.Practice.StudyMove", "Study-only variation")],
+  ] as const;
+  return (
+    <>
+      <Menu.Divider />
+      <Menu.Label>{t("Board.Practice.MoveStatus", "Repertoire move status")}</Menu.Label>
+      {roles.map(([role, label]) => (
+        <Menu.Item
+          key={role}
+          role="menuitemradio"
+          aria-checked={current === role}
+          rightSection={current === role && <IconCheck size="0.875rem" aria-hidden />}
+          onClick={() => setRepertoireMoveRole(path, role)}
+        >
+          {label}
+        </Menu.Item>
+      ))}
+      {current === "alternative" && (
+        <Menu.Item
+          disabled={!!prompt || classicReview.phase !== "idle"}
+          onClick={() => {
+            setRequest({ path, file, game });
+            setPracticeTab("train");
+            setPanel("practice");
+          }}
+        >
+          {t("Board.Practice.PractiseAlternative", "Practise this alternative")}
+        </Menu.Item>
+      )}
+    </>
+  );
+}
 
 function CompleteMoveCell({
   movePath,
@@ -92,6 +154,14 @@ function CompleteMoveCell({
         e.preventDefault();
         setOpen((value) => !value);
       }}
+      onKeyDown={(event) => {
+        if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+          event.preventDefault();
+          event.stopPropagation();
+          setOpen(true);
+        }
+      }}
+      menuOpen={open}
       fullWidth={tableLayout}
       rightAccessory={
         tableLayout && scoreText ? (
@@ -117,7 +187,7 @@ function CompleteMoveCell({
       >
         {hasNumber && `${moveNumber.toString()}${isWhite ? "." : "..."}`}
         {open && button ? (
-          <Menu opened={open} onChange={setOpen} width={200}>
+          <Menu opened={open} onChange={setOpen} width={230}>
             <Menu.Target>{button}</Menu.Target>
 
             <Portal>
@@ -158,6 +228,13 @@ function CompleteMoveCell({
                 >
                   {t("Menu.DeleteMove")}
                 </Menu.Item>
+                {tabFile?.metadata.type === "repertoire" && (
+                  <RepertoireMoveMenu
+                    path={movePath}
+                    file={tabFile.path}
+                    game={getTabGameNumber(currentTab)}
+                  />
+                )}
               </Menu.Dropdown>
             </Portal>
           </Menu>

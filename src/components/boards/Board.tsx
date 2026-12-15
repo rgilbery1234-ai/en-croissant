@@ -14,7 +14,8 @@ import {
 import { chessgroundDests, chessgroundMove } from "chessops/compat";
 import { makeFen, parseFen } from "chessops/fen";
 import { makeSan } from "chessops/san";
-import { useAtom, useAtomValue, useSetAtom } from "jotai";
+import equal from "fast-deep-equal";
+import { useAtom, useAtomValue, useSetAtom, useStore as useAtomStore } from "jotai";
 import { memo, useCallback, useContext, useMemo, useState } from "react";
 import { useHotkeys } from "react-hotkeys-hook";
 import { useTranslation } from "react-i18next";
@@ -35,6 +36,7 @@ import {
   materialDisplayAtom,
   moveHighlightAtom,
   moveInputAtom,
+  moveTrainingPromptAtom,
   practiceCardStartTimeAtom,
   practiceSessionStatsAtom,
   practiceStateAtom,
@@ -48,7 +50,7 @@ import {
 import { keyMapAtom } from "@/state/keybinds";
 import classes from "@/styles/Chessboard.module.css";
 import { ANNOTATION_INFO, isBasicAnnotation } from "@/utils/annotation";
-import { getVariationLine } from "@/utils/chess";
+import { getVariationLine, uciNormalize } from "@/utils/chess";
 import { chessopsError, forceEnPassant, positionFromFen } from "@/utils/chessops";
 import { getTabFile, getTabGameNumber } from "@/utils/tabs";
 import ShowMaterial from "../common/ShowMaterial";
@@ -77,6 +79,7 @@ interface ChessboardProps {
   whiteTime?: number;
   blackTime?: number;
   practicing?: boolean;
+  moveTraining?: boolean;
   selectedPiece?: Piece | null;
   onMove?: (uci: string) => void;
   cgRef?: React.Ref<ChessgroundRef>;
@@ -92,6 +95,7 @@ function Board({
   whiteTime,
   blackTime,
   practicing,
+  moveTraining,
   selectedPiece,
   onMove,
   cgRef,
@@ -173,15 +177,43 @@ function Board({
   const setPracticeState = useSetAtom(practiceStateAtom);
   const [sessionStats, setSessionStats] = useAtom(practiceSessionStatsAtom);
   const cardStartTime = useAtomValue(practiceCardStartTimeAtom);
+  const [trainingPrompt, setTrainingPrompt] = useAtom(moveTrainingPromptAtom);
+  const atomStore = useAtomStore();
+  const game = getTabGameNumber(currentTab);
+  function isTrainingPosition(prompt: typeof trainingPrompt) {
+    const state = store.getState();
+    return (
+      !!prompt &&
+      prompt.file === tabFile?.path &&
+      prompt.game === game &&
+      !prompt.attempt &&
+      prompt.target.fen === state.currentNode().fen &&
+      equal(prompt.target.parentPath, state.position)
+    );
+  }
 
   async function makeMove(move: NormalMove) {
     if (!pos) return;
-    const san = makeSan(pos, move);
     if (practicing) {
+      if (moveTraining) {
+        const prompt = atomStore.get(moveTrainingPromptAtom);
+        if (prompt && isTrainingPosition(prompt)) {
+          setTrainingPrompt({
+            ...prompt,
+            attempt: {
+              uci: uciNormalize(pos, move),
+              timeTaken: Date.now() - prompt.startedAt,
+            },
+          });
+        }
+        setPendingMove(null);
+        return;
+      }
       const c = deck.positions.find((c) => c.fen === currentNode.fen);
       if (!c) {
         return;
       }
+      const san = makeSan(pos, move);
 
       const i = deck.positions.indexOf(c);
       const timeTaken = Date.now() - cardStartTime;
@@ -322,7 +354,11 @@ function Board({
     !!headers.white_time_control ||
     !!headers.black_time_control;
 
-  const practiceLock = !!practicing && !deck.positions.find((c) => c.fen === currentNode.fen);
+  const practiceLock =
+    !!practicing &&
+    (moveTraining
+      ? !isTrainingPosition(trainingPrompt)
+      : !deck.positions.find((c) => c.fen === currentNode.fen));
 
   const movableColor: "white" | "black" | "both" | undefined = useMemo(() => {
     return practiceLock

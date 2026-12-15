@@ -23,11 +23,14 @@ import {
   currentTabAtom,
   currentTabSelectedAtom,
   enableAllAtom,
+  moveTrainingModeAtom,
+  moveTrainingPromptAtom,
+  moveTrainingRequestAtom,
   practiceStateAtom,
 } from "@/state/atoms";
 import { keyMapAtom } from "@/state/keybinds";
 import { defaultPGN } from "@/utils/chess";
-import { getTabFile, saveToFile } from "@/utils/tabs";
+import { getTabFile, getTabGameNumber, saveToFile } from "@/utils/tabs";
 import DetachedEval from "../common/DetachedEval";
 import GameNotation from "../common/GameNotation";
 import MoveControls from "../common/MoveControls";
@@ -121,7 +124,18 @@ function BoardAnalysis() {
   const isRepertoire = tabFile?.metadata.type === "repertoire";
   const practicing = currentTabSelected === "practice" && practiceTabSelected === "train";
   const practiceState = useAtomValue(practiceStateAtom);
-  const isPracticeRating = practicing && practiceState.phase === "correct";
+  const moveTrainingMode = useAtomValue(moveTrainingModeAtom);
+  const moveTrainingRequest = useAtomValue(moveTrainingRequestAtom);
+  const moveTrainingPrompt = useAtomValue(moveTrainingPromptAtom);
+  const moveTraining =
+    !!isRepertoire &&
+    (moveTrainingMode !== "off" ||
+      (!!moveTrainingRequest &&
+        moveTrainingRequest.file === tabFile?.path &&
+        moveTrainingRequest.game === getTabGameNumber(currentTab)));
+  const isPracticeRating =
+    practicing &&
+    (moveTraining ? !!moveTrainingPrompt?.attempt : practiceState.phase === "correct");
 
   const setPracticePath = useStore(store, (s) => s.setPracticePath);
   useEffect(() => {
@@ -175,6 +189,7 @@ function BoardAnalysis() {
       <Portal target="#left" style={{ height: "100%" }}>
         <Board
           practicing={practicing}
+          moveTraining={moveTraining}
           editingMode={editingMode}
           boardRef={boardRef}
           selectedPiece={selectedPiece}

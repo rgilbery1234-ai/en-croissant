@@ -10,6 +10,7 @@ import {
   Paper,
   Progress,
   SimpleGrid,
+  Select,
   Stack,
   Tabs,
   Text,
@@ -39,9 +40,7 @@ import ConfirmModal from "@/components/common/ConfirmModal";
 import { TreeStateContext } from "@/components/common/TreeStateContext";
 import {
   buildFromTree,
-  formatReviewInterval,
   getCardForReview,
-  getNextReviewTimes,
   getStats,
   syncDeck,
   updateCardPerformance,
@@ -53,6 +52,9 @@ import {
   currentShowCommentsAtom,
   currentTabAtom,
   deckAtomFamily,
+  moveTrainingModeAtom,
+  moveTrainingPromptAtom,
+  moveTrainingRequestAtom,
   type PracticeData,
   type PracticeSessionStats,
   practiceCardStartTimeAtom,
@@ -60,11 +62,90 @@ import {
   practiceStateAtom,
   practiceAutoDifficultyAtom,
 } from "@/state/atoms";
+import type { MoveTrainingMode } from "@/utils/moveTraining";
 import { getTabFile, getTabGameNumber } from "@/utils/tabs";
 import { findFen, getNodeAtPath } from "@/utils/treeReducer";
 import RepertoireInfo from "./RepertoireInfo";
+import QualityRatingPanel from "./QualityRatingPanel";
+import MoveTrainingPanel from "./MoveTrainingPanel";
 
 function PracticePanel() {
+  const { t } = useTranslation();
+  const currentTab = useAtomValue(currentTabAtom);
+  const file = getTabFile(currentTab);
+  const game = getTabGameNumber(currentTab);
+  const [practiceTab, setPracticeTab] = useAtom(currentPracticeTabAtom);
+  const [mode, setMode] = useAtom(moveTrainingModeAtom);
+  const request = useAtomValue(moveTrainingRequestAtom);
+  const prompt = useAtomValue(moveTrainingPromptAtom);
+  const legacyState = useAtomValue(practiceStateAtom);
+  const onDemand = request?.file === file?.path && request?.game === game ? request : null;
+  const useMoveTraining = mode !== "off" || onDemand !== null;
+  return (
+    <Tabs
+      h="100%"
+      orientation="vertical"
+      placement="right"
+      value={practiceTab}
+      onChange={(value) => setPracticeTab(value!)}
+      style={{ display: "flex" }}
+    >
+      <Tabs.List>
+        <Tabs.Tab value="train">{t("Board.Practice.Train")}</Tabs.Tab>
+        <Tabs.Tab value="build">{t("Board.Practice.Build")}</Tabs.Tab>
+      </Tabs.List>
+      <Tabs.Panel value="train" style={{ overflowY: "auto" }}>
+        <Select
+          mx="sm"
+          mt="sm"
+          size="xs"
+          label={t("Board.Practice.TrainingMode", "Training mode")}
+          value={mode}
+          allowDeselect={false}
+          disabled={useMoveTraining ? !!prompt : legacyState.phase !== "idle"}
+          onChange={(value) => value && setMode(value as MoveTrainingMode)}
+          data={[
+            {
+              value: "off",
+              label: t("Board.Practice.ClassicTraining", "Classic (alternative training off)"),
+            },
+            { value: "primary", label: t("Board.Practice.PrimaryOnly", "Primary moves only") },
+            {
+              value: "any",
+              label: t("Board.Practice.AcceptAlternatives", "Accept any approved alternative"),
+            },
+            {
+              value: "all",
+              label: t("Board.Practice.TrainAlternatives", "Train all approved alternatives"),
+            },
+            { value: "smart", label: t("Board.Practice.SmartReview", "Smart review") },
+          ]}
+        />
+        {useMoveTraining ? (
+          practiceTab === "train" &&
+          currentTab &&
+          file && (
+            <MoveTrainingPanel
+              key={JSON.stringify([currentTab.value, file.path, game, mode])}
+              tab={currentTab.value}
+              file={file.path}
+              game={game}
+              mode={mode}
+              request={onDemand}
+            />
+          )
+        ) : (
+          <LegacyPracticePanel openBuild={() => setPracticeTab("build")} />
+        )}
+      </Tabs.Panel>
+      <Tabs.Panel value="build" style={{ overflow: "hidden" }}>
+        {practiceTab === "build" && <RepertoireInfo />}
+      </Tabs.Panel>
+    </Tabs>
+  );
+}
+
+function LegacyPracticePanel({ openBuild }: { openBuild: () => void }) {
   const { t } = useTranslation();
 
   const store = useContext(TreeStateContext)!;
@@ -299,336 +380,307 @@ function PracticePanel() {
 
   const [positionsOpen, setPositionsOpen] = useToggle();
   const [logsOpen, setLogsOpen] = useToggle();
-  const [tab, setTab] = useAtom(currentPracticeTabAtom);
-
   return (
     <>
-      <Tabs
-        h="100%"
-        orientation="vertical"
-        placement="right"
-        value={tab}
-        onChange={(v) => setTab(v!)}
-        style={{
-          display: "flex",
-        }}
-      >
-        <Tabs.List>
-          <Tabs.Tab value="train">{t("Board.Practice.Train")}</Tabs.Tab>
-          <Tabs.Tab value="build">{t("Board.Practice.Build")}</Tabs.Tab>
-        </Tabs.List>
+      <Stack p="sm" gap="md">
+        {stats.total === 0 && (
+          <Alert icon={<IconInfoCircle />}>
+            <Stack gap="xs">
+              <Text fz="sm">{t("Board.Practice.NoPositionForTrain1")}</Text>
+              <Button variant="light" size="xs" onClick={openBuild}>
+                {t("Board.Practice.GoToBuild")}
+              </Button>
+            </Stack>
+          </Alert>
+        )}
+        {syncMessage && (
+          <Alert
+            title={t("Board.Practice.DeckSynced")}
+            withCloseButton
+            onClose={() => setSyncMessage(null)}
+          >
+            {syncMessage.added > 0 &&
+              t("Board.Practice.SyncAdded", {
+                count: syncMessage.added ?? 0,
+                number: formatNumber(syncMessage.added ?? 0),
+              })}
+            {syncMessage.added > 0 && syncMessage.removed > 0 && " · "}
+            {syncMessage.removed > 0 &&
+              t("Board.Practice.SyncRemoved", {
+                count: syncMessage.removed ?? 0,
+                number: formatNumber(syncMessage.removed ?? 0),
+              })}
+          </Alert>
+        )}
+        {stats.total > 0 && (
+          <>
+            <Stack gap={4}>
+              <Group justify="space-between">
+                <Text fz="xs" fw={500}>
+                  {t("Board.Practice.Progress")}
+                </Text>
+                <Text fz="xs" c="dimmed">
+                  {Math.round((stats.practiced / stats.total) * 100)}%
+                </Text>
+              </Group>
+              <Progress.Root size="sm">
+                <Tooltip label={`${t("Board.Practice.Practiced")}: ${stats.practiced}`}>
+                  <Progress.Section value={(stats.practiced / stats.total) * 100} color="blue" />
+                </Tooltip>
+                <Tooltip label={`${t("Board.Practice.Due")}: ${stats.due}`}>
+                  <Progress.Section value={(stats.due / stats.total) * 100} color="yellow" />
+                </Tooltip>
+                <Tooltip label={`${t("Board.Practice.Unseen")}: ${stats.unseen}`}>
+                  <Progress.Section value={(stats.unseen / stats.total) * 100} color="gray" />
+                </Tooltip>
+              </Progress.Root>
+            </Stack>
 
-        <Tabs.Panel value="train" style={{ overflow: "hidden" }}>
-          <Stack p="sm" gap="md">
-            {stats.total === 0 && (
-              <Alert icon={<IconInfoCircle />}>
-                <Stack gap="xs">
-                  <Text fz="sm">{t("Board.Practice.NoPositionForTrain1")}</Text>
-                  <Button variant="light" size="xs" onClick={() => setTab("build")}>
-                    {t("Board.Practice.GoToBuild")}
-                  </Button>
-                </Stack>
-              </Alert>
-            )}
-            {syncMessage && (
-              <Alert
-                title={t("Board.Practice.DeckSynced")}
-                withCloseButton
-                onClose={() => setSyncMessage(null)}
-              >
-                {syncMessage.added > 0 &&
-                  t("Board.Practice.SyncAdded", {
-                    count: syncMessage.added ?? 0,
-                    number: formatNumber(syncMessage.added ?? 0),
-                  })}
-                {syncMessage.added > 0 && syncMessage.removed > 0 && " · "}
-                {syncMessage.removed > 0 &&
-                  t("Board.Practice.SyncRemoved", {
-                    count: syncMessage.removed ?? 0,
-                    number: formatNumber(syncMessage.removed ?? 0),
-                  })}
-              </Alert>
-            )}
-            {stats.total > 0 && (
-              <>
-                <Stack gap={4}>
-                  <Group justify="space-between">
-                    <Text fz="xs" fw={500}>
-                      {t("Board.Practice.Progress")}
-                    </Text>
-                    <Text fz="xs" c="dimmed">
-                      {Math.round((stats.practiced / stats.total) * 100)}%
+            <SimpleGrid cols={3} spacing="xs">
+              <Paper p="xs" withBorder radius="sm">
+                <Text fz={10} tt="uppercase" c="dimmed" fw={600}>
+                  {t("Board.Practice.Practiced")}
+                </Text>
+                <Text fz="lg" fw={700} c="blue">
+                  {stats.practiced}
+                </Text>
+              </Paper>
+              <Paper p="xs" withBorder radius="sm">
+                <Text fz={10} tt="uppercase" c="dimmed" fw={600}>
+                  {t("Board.Practice.Due")}
+                </Text>
+                <Text fz="lg" fw={700} c="yellow">
+                  {stats.due}
+                </Text>
+              </Paper>
+              <Paper p="xs" withBorder radius="sm">
+                <Text fz={10} tt="uppercase" c="dimmed" fw={600}>
+                  {t("Board.Practice.Unseen")}
+                </Text>
+                <Text fz="lg" fw={700} c="dimmed">
+                  {stats.unseen}
+                </Text>
+              </Paper>
+            </SimpleGrid>
+
+            {(practiceState.phase !== "idle" ||
+              sessionStats.correct > 0 ||
+              sessionStats.incorrect > 0) && (
+              <SimpleGrid cols={3} spacing="xs">
+                <Paper p="xs" withBorder radius="sm">
+                  <Group gap={4} wrap="nowrap">
+                    <ThemeIcon size="xs" color="green" variant="transparent">
+                      <IconCheck size={12} />
+                    </ThemeIcon>
+                    <Text fz={10} tt="uppercase" c="dimmed" fw={600}>
+                      {t("Board.Practice.SessionCorrect")}
                     </Text>
                   </Group>
-                  <Progress.Root size="sm">
-                    <Tooltip label={`${t("Board.Practice.Practiced")}: ${stats.practiced}`}>
-                      <Progress.Section
-                        value={(stats.practiced / stats.total) * 100}
-                        color="blue"
-                      />
-                    </Tooltip>
-                    <Tooltip label={`${t("Board.Practice.Due")}: ${stats.due}`}>
-                      <Progress.Section value={(stats.due / stats.total) * 100} color="yellow" />
-                    </Tooltip>
-                    <Tooltip label={`${t("Board.Practice.Unseen")}: ${stats.unseen}`}>
-                      <Progress.Section value={(stats.unseen / stats.total) * 100} color="gray" />
-                    </Tooltip>
-                  </Progress.Root>
-                </Stack>
-
-                <SimpleGrid cols={3} spacing="xs">
-                  <Paper p="xs" withBorder radius="sm">
+                  <Text fz="lg" fw={700} c="green">
+                    {sessionStats.correct}
+                  </Text>
+                </Paper>
+                <Paper p="xs" withBorder radius="sm">
+                  <Group gap={4} wrap="nowrap">
+                    <ThemeIcon size="xs" color="red" variant="transparent">
+                      <IconX size={12} />
+                    </ThemeIcon>
                     <Text fz={10} tt="uppercase" c="dimmed" fw={600}>
-                      {t("Board.Practice.Practiced")}
+                      {t("Board.Practice.SessionIncorrect")}
                     </Text>
-                    <Text fz="lg" fw={700} c="blue">
-                      {stats.practiced}
-                    </Text>
-                  </Paper>
-                  <Paper p="xs" withBorder radius="sm">
-                    <Text fz={10} tt="uppercase" c="dimmed" fw={600}>
-                      {t("Board.Practice.Due")}
-                    </Text>
-                    <Text fz="lg" fw={700} c="yellow">
-                      {stats.due}
-                    </Text>
-                  </Paper>
-                  <Paper p="xs" withBorder radius="sm">
-                    <Text fz={10} tt="uppercase" c="dimmed" fw={600}>
-                      {t("Board.Practice.Unseen")}
-                    </Text>
-                    <Text fz="lg" fw={700} c="dimmed">
-                      {stats.unseen}
-                    </Text>
-                  </Paper>
-                </SimpleGrid>
-
-                {(practiceState.phase !== "idle" ||
-                  sessionStats.correct > 0 ||
-                  sessionStats.incorrect > 0) && (
-                  <SimpleGrid cols={3} spacing="xs">
-                    <Paper p="xs" withBorder radius="sm">
-                      <Group gap={4} wrap="nowrap">
-                        <ThemeIcon size="xs" color="green" variant="transparent">
-                          <IconCheck size={12} />
-                        </ThemeIcon>
-                        <Text fz={10} tt="uppercase" c="dimmed" fw={600}>
-                          {t("Board.Practice.SessionCorrect")}
-                        </Text>
-                      </Group>
-                      <Text fz="lg" fw={700} c="green">
-                        {sessionStats.correct}
-                      </Text>
-                    </Paper>
-                    <Paper p="xs" withBorder radius="sm">
-                      <Group gap={4} wrap="nowrap">
-                        <ThemeIcon size="xs" color="red" variant="transparent">
-                          <IconX size={12} />
-                        </ThemeIcon>
-                        <Text fz={10} tt="uppercase" c="dimmed" fw={600}>
-                          {t("Board.Practice.SessionIncorrect")}
-                        </Text>
-                      </Group>
-                      <Text fz="lg" fw={700} c="red">
-                        {sessionStats.incorrect}
-                      </Text>
-                    </Paper>
-                    <Paper p="xs" withBorder radius="sm">
-                      <Group gap={4} wrap="nowrap">
-                        {sessionStats.correct + sessionStats.incorrect > 0 ? (
-                          <ThemeIcon size="xs" color="teal" variant="transparent">
-                            <IconTarget size={12} />
-                          </ThemeIcon>
-                        ) : (
-                          <ThemeIcon size="xs" color="orange" variant="transparent">
-                            <IconFlame size={12} />
-                          </ThemeIcon>
-                        )}
-                        <Text fz={10} tt="uppercase" c="dimmed" fw={600}>
-                          {sessionStats.correct + sessionStats.incorrect > 0
-                            ? t("Board.Practice.Accuracy")
-                            : t("Board.Practice.Streak")}
-                        </Text>
-                      </Group>
-                      <Text
-                        fz="lg"
-                        fw={700}
-                        c={sessionStats.correct + sessionStats.incorrect > 0 ? "teal" : "orange"}
-                      >
-                        {sessionStats.correct + sessionStats.incorrect > 0
-                          ? `${Math.round(
-                              (sessionStats.correct /
-                                (sessionStats.correct + sessionStats.incorrect)) *
-                                100,
-                            )}%`
-                          : sessionStats.streak}
-                      </Text>
-                    </Paper>
-                  </SimpleGrid>
-                )}
-
-                {practiceState.phase === "idle" && (
-                  <Stack gap="sm">
-                    {stats.due === 0 && stats.unseen === 0 ? (
-                      <Paper p="sm" withBorder>
-                        <Stack gap="xs" align="center">
-                          <ThemeIcon size="xl" radius="xl" color="green" variant="light">
-                            <IconCheck size={24} />
-                          </ThemeIcon>
-                          <Text ta="center" fw={500}>
-                            {t("Board.Practice.PracticedAll1")}
-                          </Text>
-                          <Text ta="center" fz="sm" c="dimmed">
-                            {t("Board.Practice.PracticedAll2")}{" "}
-                            {dayjs(stats.nextDue).format("MMM D, HH:mm")}
-                          </Text>
-                        </Stack>
-                      </Paper>
+                  </Group>
+                  <Text fz="lg" fw={700} c="red">
+                    {sessionStats.incorrect}
+                  </Text>
+                </Paper>
+                <Paper p="xs" withBorder radius="sm">
+                  <Group gap={4} wrap="nowrap">
+                    {sessionStats.correct + sessionStats.incorrect > 0 ? (
+                      <ThemeIcon size="xs" color="teal" variant="transparent">
+                        <IconTarget size={12} />
+                      </ThemeIcon>
                     ) : (
-                      <Button
-                        size="md"
-                        variant="light"
-                        fullWidth
-                        onClick={startPractice}
-                        leftSection={<IconTarget size={20} />}
-                        justify="space-between"
-                        rightSection={
-                          <Badge size="sm" variant="white" color="blue">
-                            {stats.due + stats.unseen}
-                          </Badge>
-                        }
-                      >
-                        {t("Board.Practice.StartPractice")}
-                      </Button>
+                      <ThemeIcon size="xs" color="orange" variant="transparent">
+                        <IconFlame size={12} />
+                      </ThemeIcon>
                     )}
-                    <Button
-                      size="md"
-                      variant="light"
-                      color="gray"
-                      fullWidth
-                      onClick={startFullPractice}
-                      leftSection={<IconBook size={20} />}
-                      justify="space-between"
-                      rightSection={
-                        <Badge size="sm" variant="white" color="gray">
-                          {deck.positions.length}
-                        </Badge>
-                      }
-                    >
-                      {t("Board.Practice.PracticeFullRepertoire")}
-                    </Button>
-                  </Stack>
-                )}
+                    <Text fz={10} tt="uppercase" c="dimmed" fw={600}>
+                      {sessionStats.correct + sessionStats.incorrect > 0
+                        ? t("Board.Practice.Accuracy")
+                        : t("Board.Practice.Streak")}
+                    </Text>
+                  </Group>
+                  <Text
+                    fz="lg"
+                    fw={700}
+                    c={sessionStats.correct + sessionStats.incorrect > 0 ? "teal" : "orange"}
+                  >
+                    {sessionStats.correct + sessionStats.incorrect > 0
+                      ? `${Math.round(
+                          (sessionStats.correct / (sessionStats.correct + sessionStats.incorrect)) *
+                            100,
+                        )}%`
+                      : sessionStats.streak}
+                  </Text>
+                </Paper>
+              </SimpleGrid>
+            )}
 
-                {practiceState.phase === "waiting" && (
-                  <Paper p="sm" withBorder>
-                    {practiceState.currentFen && currentFen !== practiceState.currentFen ? (
-                      <Stack gap="xs" align="center">
-                        <Text ta="center" fz="sm" c="dimmed">
-                          {t("Board.Practice.NotOnPosition")}
-                        </Text>
-                        <Button
-                          variant="light"
-                          size="xs"
-                          leftSection={<IconArrowBack size={14} />}
-                          onClick={() => {
-                            goToMove(findFen(practiceState.currentFen!, root));
-                            setInvisible(true);
-                          }}
-                        >
-                          {t("Board.Practice.GoBackToPosition")}
-                        </Button>
-                      </Stack>
-                    ) : (
-                      <Group gap="xs" justify="center">
-                        <Text ta="center" fz="sm" c="dimmed">
-                          {t("Board.Practice.MakeYourMove")}
-                        </Text>
-                        <Button
-                          variant="light"
-                          size="compact-xs"
-                          color="red"
-                          onClick={() => {
-                            setPracticeState({ phase: "idle" });
-                            setPracticePath(null);
-                            setInvisible(false);
-                            setShowComments(true);
-                            setEvalOpen(true);
-                            setSessionStats({
-                              mode: "anki",
-                              remainingPositions: [],
-                              correct: 0,
-                              incorrect: 0,
-                              streak: 0,
-                              bestStreak: 0,
-                            });
-                          }}
-                        >
-                          {t("Common.Stop")}
-                        </Button>
-                      </Group>
-                    )}
-                  </Paper>
-                )}
-
-                {practiceState.phase === "correct" && sessionStats.mode !== "full" && (
-                  <QualityRatingPanel
-                    onRate={handleQualityRating}
-                    card={
-                      practiceState.positionIndex !== undefined
-                        ? deck.positions[practiceState.positionIndex].card
-                        : undefined
-                    }
-                    timeTaken={practiceState.timeTaken}
-                  />
-                )}
-
-                {practiceState.phase === "incorrect" && (
+            {practiceState.phase === "idle" && (
+              <Stack gap="sm">
+                {stats.due === 0 && stats.unseen === 0 ? (
                   <Paper p="sm" withBorder>
                     <Stack gap="xs" align="center">
-                      <Group gap="xs">
-                        <ThemeIcon size="md" color="red" variant="light" radius="xl">
-                          <IconX size={16} />
-                        </ThemeIcon>
-                        <Text fw={500} c="red">
-                          {t("Common.Incorrect")}
-                        </Text>
-                      </Group>
-                      <Text fz="sm" c="dimmed">
-                        {t("Board.Practice.CorrectMoveWas", {
-                          move: practiceState.answer,
-                        })}
+                      <ThemeIcon size="xl" radius="xl" color="green" variant="light">
+                        <IconCheck size={24} />
+                      </ThemeIcon>
+                      <Text ta="center" fw={500}>
+                        {t("Board.Practice.PracticedAll1")}
                       </Text>
-                      <Button variant="light" size="sm" onClick={skipCard}>
-                        {t("Board.Practice.NextPosition")}
-                      </Button>
+                      <Text ta="center" fz="sm" c="dimmed">
+                        {t("Board.Practice.PracticedAll2")}{" "}
+                        {dayjs(stats.nextDue).format("MMM D, HH:mm")}
+                      </Text>
                     </Stack>
                   </Paper>
+                ) : (
+                  <Button
+                    size="md"
+                    variant="light"
+                    fullWidth
+                    onClick={startPractice}
+                    leftSection={<IconTarget size={20} />}
+                    justify="space-between"
+                    rightSection={
+                      <Badge size="sm" variant="white" color="blue">
+                        {stats.due + stats.unseen}
+                      </Badge>
+                    }
+                  >
+                    {t("Board.Practice.StartPractice")}
+                  </Button>
                 )}
-
-                <Divider />
-
-                <Group gap="xs">
-                  <Button variant="subtle" size="xs" onClick={() => setPositionsOpen(true)}>
-                    {t("Board.Practice.ShowAll")}
-                  </Button>
-                  <Button variant="subtle" size="xs" onClick={() => setLogsOpen(true)}>
-                    {t("Board.Practice.ShowLogs")}
-                  </Button>
-                  <Button variant="subtle" size="xs" color="red" onClick={() => toggleResetModal()}>
-                    {t("Common.Reset")}
-                  </Button>
-                </Group>
-              </>
+                <Button
+                  size="md"
+                  variant="light"
+                  color="gray"
+                  fullWidth
+                  onClick={startFullPractice}
+                  leftSection={<IconBook size={20} />}
+                  justify="space-between"
+                  rightSection={
+                    <Badge size="sm" variant="white" color="gray">
+                      {deck.positions.length}
+                    </Badge>
+                  }
+                >
+                  {t("Board.Practice.PracticeFullRepertoire")}
+                </Button>
+              </Stack>
             )}
-          </Stack>
-        </Tabs.Panel>
 
-        <Tabs.Panel value="build" style={{ overflow: "hidden" }}>
-          {tab === "build" && <RepertoireInfo />}
-        </Tabs.Panel>
-      </Tabs>
+            {practiceState.phase === "waiting" && (
+              <Paper p="sm" withBorder>
+                {practiceState.currentFen && currentFen !== practiceState.currentFen ? (
+                  <Stack gap="xs" align="center">
+                    <Text ta="center" fz="sm" c="dimmed">
+                      {t("Board.Practice.NotOnPosition")}
+                    </Text>
+                    <Button
+                      variant="light"
+                      size="xs"
+                      leftSection={<IconArrowBack size={14} />}
+                      onClick={() => {
+                        goToMove(findFen(practiceState.currentFen!, root));
+                        setInvisible(true);
+                      }}
+                    >
+                      {t("Board.Practice.GoBackToPosition")}
+                    </Button>
+                  </Stack>
+                ) : (
+                  <Group gap="xs" justify="center">
+                    <Text ta="center" fz="sm" c="dimmed">
+                      {t("Board.Practice.MakeYourMove")}
+                    </Text>
+                    <Button
+                      variant="light"
+                      size="compact-xs"
+                      color="red"
+                      onClick={() => {
+                        setPracticeState({ phase: "idle" });
+                        setPracticePath(null);
+                        setInvisible(false);
+                        setShowComments(true);
+                        setEvalOpen(true);
+                        setSessionStats({
+                          mode: "anki",
+                          remainingPositions: [],
+                          correct: 0,
+                          incorrect: 0,
+                          streak: 0,
+                          bestStreak: 0,
+                        });
+                      }}
+                    >
+                      {t("Common.Stop")}
+                    </Button>
+                  </Group>
+                )}
+              </Paper>
+            )}
 
+            {practiceState.phase === "correct" && sessionStats.mode !== "full" && (
+              <QualityRatingPanel
+                onRate={handleQualityRating}
+                card={
+                  practiceState.positionIndex !== undefined
+                    ? deck.positions[practiceState.positionIndex].card
+                    : undefined
+                }
+                timeTaken={practiceState.timeTaken}
+              />
+            )}
+
+            {practiceState.phase === "incorrect" && (
+              <Paper p="sm" withBorder>
+                <Stack gap="xs" align="center">
+                  <Group gap="xs">
+                    <ThemeIcon size="md" color="red" variant="light" radius="xl">
+                      <IconX size={16} />
+                    </ThemeIcon>
+                    <Text fw={500} c="red">
+                      {t("Common.Incorrect")}
+                    </Text>
+                  </Group>
+                  <Text fz="sm" c="dimmed">
+                    {t("Board.Practice.CorrectMoveWas", {
+                      move: practiceState.answer,
+                    })}
+                  </Text>
+                  <Button variant="light" size="sm" onClick={skipCard}>
+                    {t("Board.Practice.NextPosition")}
+                  </Button>
+                </Stack>
+              </Paper>
+            )}
+
+            <Divider />
+
+            <Group gap="xs">
+              <Button variant="subtle" size="xs" onClick={() => setPositionsOpen(true)}>
+                {t("Board.Practice.ShowAll")}
+              </Button>
+              <Button variant="subtle" size="xs" onClick={() => setLogsOpen(true)}>
+                {t("Board.Practice.ShowLogs")}
+              </Button>
+              <Button variant="subtle" size="xs" color="red" onClick={() => toggleResetModal()}>
+                {t("Common.Reset")}
+              </Button>
+            </Group>
+          </>
+        )}
+      </Stack>
       <ConfirmModal
         title={t("Board.Practice.Reset.Title")}
         description={t("Board.Practice.Reset.Description", {
@@ -661,119 +713,6 @@ function PracticePanel() {
       )}
       <LogsModal open={logsOpen} setOpen={setLogsOpen} logs={deck.logs} />
     </>
-  );
-}
-
-function QualityRatingPanel({
-  onRate,
-  card,
-  timeTaken,
-}: {
-  onRate: (grade: 1 | 2 | 3 | 4) => void;
-  card?: import("ts-fsrs").Card;
-  timeTaken?: number;
-}) {
-  const { t } = useTranslation();
-  const reviewTimes = card ? getNextReviewTimes(card) : null;
-
-  return (
-    <Paper p="sm" withBorder>
-      <Stack gap="sm" align="center">
-        <Group gap="xs">
-          <ThemeIcon size="md" color="green" variant="light" radius="xl">
-            <IconCheck size={16} />
-          </ThemeIcon>
-          <Text fw={500} c="green">
-            {t("Board.Practice.Correct")}
-          </Text>
-          {timeTaken !== undefined && (
-            <Text fz="xs" c="dimmed">
-              ({(timeTaken / 1000).toFixed(1)}s)
-            </Text>
-          )}
-        </Group>
-        <Text fz="sm" c="dimmed">
-          {t("Board.Practice.HowDifficult")}
-        </Text>
-        <SimpleGrid cols={4} spacing="xs" style={{ width: "100%" }}>
-          <Tooltip label={t("Board.Practice.AgainHint")}>
-            <Button
-              color="red"
-              variant="light"
-              size="compact-md"
-              onClick={() => onRate(1)}
-              style={{ height: "auto", padding: "4px 0" }}
-            >
-              <Stack gap={0} align="center">
-                <Text fz="xs" fw={600}>
-                  {t("Board.Practice.Again")}
-                </Text>
-                <Text fz={10} c="dimmed">
-                  {reviewTimes ? formatReviewInterval(reviewTimes[1]) : ""}
-                </Text>
-              </Stack>
-            </Button>
-          </Tooltip>
-          <Tooltip label={t("Board.Practice.HardHint")}>
-            <Button
-              color="orange"
-              variant="light"
-              size="compact-md"
-              onClick={() => onRate(2)}
-              style={{ height: "auto", padding: "4px 0" }}
-            >
-              <Stack gap={0} align="center">
-                <Text fz="xs" fw={600}>
-                  {t("Board.Practice.Hard")}
-                </Text>
-                <Text fz={10} c="dimmed">
-                  {reviewTimes ? formatReviewInterval(reviewTimes[2]) : ""}
-                </Text>
-              </Stack>
-            </Button>
-          </Tooltip>
-          <Tooltip label={t("Board.Practice.GoodHint")}>
-            <Button
-              color="blue"
-              variant="light"
-              size="compact-md"
-              onClick={() => onRate(3)}
-              style={{ height: "auto", padding: "4px 0" }}
-            >
-              <Stack gap={0} align="center">
-                <Text fz="xs" fw={600}>
-                  {t("Board.Practice.Good")}
-                </Text>
-                <Text fz={10} c="dimmed">
-                  {reviewTimes ? formatReviewInterval(reviewTimes[3]) : ""}
-                </Text>
-              </Stack>
-            </Button>
-          </Tooltip>
-          <Tooltip label={t("Board.Practice.EasyHint")}>
-            <Button
-              color="green"
-              variant="light"
-              size="compact-md"
-              onClick={() => onRate(4)}
-              style={{ height: "auto", padding: "4px 0" }}
-            >
-              <Stack gap={0} align="center">
-                <Text fz="xs" fw={600}>
-                  {t("Board.Practice.Easy")}
-                </Text>
-                <Text fz={10} c="dimmed">
-                  {reviewTimes ? formatReviewInterval(reviewTimes[4]) : ""}
-                </Text>
-              </Stack>
-            </Button>
-          </Tooltip>
-        </SimpleGrid>
-        <Text fz={10} c="dimmed">
-          {t("Board.Practice.KeyboardHint")}
-        </Text>
-      </Stack>
-    </Paper>
   );
 }
 
