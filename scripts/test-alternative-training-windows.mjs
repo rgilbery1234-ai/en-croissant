@@ -3,7 +3,6 @@ import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { largePgn } from "./large-pgn-fixture.mjs";
 import { connect, evaluate, invoke, until, webViewCommand } from "./windows-webview.mjs";
@@ -308,6 +307,7 @@ async function firstLaunch(socket) {
   await clickButton(socket, "Stop");
   await setMode(socket, "Smart review");
   await waitText(socket, "Review due moves");
+  assert.equal(await readStorage(socket, "repertoire-move-training-mode"), JSON.stringify("smart"));
   reviewsBeforeRestart = await readStorage(socket, recordKey);
   notationBeforeRestart = readFileSync(alternatives, "utf8");
   pass(
@@ -382,7 +382,21 @@ for (const [index, test] of [firstLaunch, secondLaunch].entries()) {
     );
     assert.equal(await invoke(socket, "plugin:app|version", {}), "0.16.4");
     await test(socket);
-    await sleep(5500);
+    execFileSync(
+      "pwsh",
+      [
+        "-NoProfile",
+        "-Command",
+        `$chessoraProcess = Get-Process -Id ${hardware.pid} -ErrorAction Stop
+if (!$chessoraProcess.CloseMainWindow()) { throw 'Could not close the Chessora window.' }
+if (!$chessoraProcess.WaitForExit(30000)) { throw 'Chessora did not exit normally.' }`,
+      ],
+      { timeout: 35000 },
+    );
+    await until(
+      () => Number(readFileSync(samples, "utf8").trim().split("\n").at(-1)?.split(",")[1]) === 0,
+      "Chessora's WebView processes to exit cleanly",
+    );
   } catch (error) {
     report.failure = String(error);
     if (socket) {
