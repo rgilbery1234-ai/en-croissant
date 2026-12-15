@@ -1,0 +1,89 @@
+name: Verify the signed Chessora v0.16.5 upgrade
+
+on:
+  push:
+    branches: [feature/verify-v0.16.5-stable]
+    tags: [verify-chessora-v0.16.5-public]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-stable-0165-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  upgrade:
+    if: github.repository == 'rgilbery1234-ai/en-croissant'
+    runs-on: windows-2022
+    timeout-minutes: 30
+    permissions:
+      # GitHub restricts draft release assets to callers with push access.
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Fetch the v0.16.4 recovery installer
+        shell: pwsh
+        run: curl.exe -fsSL --retry 3 -o baseline.exe https://github.com/rgilbery1234-ai/en-croissant/releases/download/chessora-v0.16.4/Chessora_0.16.4_x64-setup.exe
+      - name: Verify the signed draft against the established public key
+        if: github.ref_type == 'branch'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $tag = 'chessora-v0.16.5'
+          $deadline = (Get-Date).AddMinutes(18)
+          $required = @('Chessora_0.16.5_x64-setup.exe', 'Chessora_0.16.5_x64-setup.exe.sig', 'latest.json', 'RELEASE-NOTES.md', 'SHA256SUMS.txt', 'SOURCE-COMMIT.txt')
+          do {
+            $json = gh release view $tag --json assets,isDraft 2>$null
+            if ($LASTEXITCODE -eq 0) {
+              $release = $json | ConvertFrom-Json
+              if (!$release.isDraft) { throw 'The candidate must be a draft for the isolated test.' }
+              if (!($required | Where-Object { $_ -notin $release.assets.name })) { break }
+            }
+            Start-Sleep -Seconds 15
+          } while ((Get-Date) -lt $deadline)
+
+          $PSNativeCommandUseErrorActionPreference = $true
+          $argsForAssets = foreach ($name in $required) { '--pattern'; $name }
+          gh release download $tag --dir signed @argsForAssets
+          git fetch --no-tags origin refs/tags/chessora-v0.16.5
+          if ((Get-Content signed/SOURCE-COMMIT.txt -Raw).Trim() -ne (git rev-parse 'FETCH_HEAD^{commit}')) {
+            throw 'The signed draft source does not match its release tag.'
+          }
+          $sums = Get-Content signed/SHA256SUMS.txt -Raw
+          foreach ($name in $required | Where-Object { $_ -ne 'SHA256SUMS.txt' }) {
+            if (!$sums.Contains("$((Get-FileHash "signed/$name").Hash)  $name")) {
+              throw "Draft asset checksum mismatch for $name."
+            }
+          }
+          curl.exe -fsSL --retry 3 -o baseline-public-key.txt https://github.com/rgilbery1234-ai/en-croissant/releases/download/chessora-v0.16.4/UPDATER-PUBLIC-KEY.txt
+          $env:CHESSORA_UPDATER_PUBLIC_KEY = (Get-Content baseline-public-key.txt -Raw).Trim()
+          node scripts/updater-release.mjs manifest stable $tag signed/Chessora_0.16.5_x64-setup.exe signed/RELEASE-NOTES.md signed/verified.json
+          @'
+          import assert from "node:assert/strict";
+          import { readFileSync } from "node:fs";
+          const draft = JSON.parse(readFileSync("signed/latest.json", "utf8"));
+          const verified = JSON.parse(readFileSync("signed/verified.json", "utf8"));
+          assert.ok(Number.isFinite(Date.parse(draft.pub_date)));
+          verified.pub_date = draft.pub_date;
+          assert.deepEqual(draft, verified);
+          '@ | node --input-type=module
+      - name: Verify the upgrade with a 12-game fixture
+        if: github.ref_type == 'branch'
+        run: node scripts/verify-stable-0165-windows.mjs draft
+      - name: Verify the public manifest and automatic restart
+        if: github.ref_type == 'tag'
+        run: node scripts/verify-stable-0165-windows.mjs public
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stable-0165-${{ github.ref_type == 'tag' && 'public' || 'fixture' }}
+          path: stable-verification/
+          if-no-files-found: ignore
