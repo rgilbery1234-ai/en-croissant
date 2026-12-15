@@ -24,7 +24,6 @@ export default function UpdateDialog() {
         {installed && <Text size="sm">Installed version: {installed}</Text>}
         {version && <Text size="sm">Latest available version: {version}</Text>}
         {date && <Text size="sm">Release date: {new Date(date).toLocaleDateString()}</Text>}
-        {total && <Text size="sm">Download size: {(total / 1048576).toFixed(1)} MB</Text>}
         {status === "checking" && <Text>Checking for updates…</Text>}
         {status === "latest" && <Text>You are running the latest version of Chessora.</Text>}
         {notes && (

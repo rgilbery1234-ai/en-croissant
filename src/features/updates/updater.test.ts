@@ -45,10 +45,38 @@ beforeEach(() => {
     vi.resetAllMocks();
     vi.stubEnv("VITE_CHESSORA_UPDATE_CHANNEL", "test");
     localStorage.clear();
+    sessionStorage.clear();
     mock.version.mockResolvedValue("0.15.2");
 });
 
 afterEach(() => vi.unstubAllEnvs());
+
+test("the automatic dialog opens once per session and manual checks can reopen it", async () => {
+    const update = candidate();
+    mock.check.mockResolvedValue(update);
+    const api = await import("./updater");
+    await api.checkForUpdate(false);
+    expect(getDefaultStore().get(api.updateStateAtom)).toMatchObject({
+        open: true,
+        status: "available",
+        notes: update.body,
+    });
+    api.remindLater();
+
+    vi.resetModules();
+    const reloaded = await import("./updater");
+    await reloaded.checkForUpdate(false);
+    expect(getDefaultStore().get(reloaded.updateStateAtom)).toMatchObject({
+        open: false,
+        status: "available",
+    });
+    await reloaded.checkForUpdate();
+    expect(getDefaultStore().get(reloaded.updateStateAtom)).toMatchObject({
+        open: true,
+        notes: update.body,
+    });
+    expect(mock.check).toHaveBeenCalledTimes(2);
+});
 
 test("an offline startup stays quiet and a manual check can recover", async () => {
     const api = await import("./updater");

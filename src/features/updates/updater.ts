@@ -50,6 +50,8 @@ let downloaded = false;
 let busy = false;
 let startupChecked = false;
 
+const dialogKey = (version: string) => `chessora-update-dialog:${channel}:${version}`;
+
 function patch(state: Partial<State>) {
     store.set(updateStateAtom, (previous) => ({ ...previous, ...state }));
 }
@@ -74,7 +76,10 @@ export async function checkForUpdate(manual = true) {
         return;
     }
     if (active) {
-        if (manual) patch({ open: true });
+        if (manual) {
+            sessionStorage.setItem(dialogKey(active.version), "shown");
+            patch({ open: true });
+        }
         return;
     }
     busy = true;
@@ -105,8 +110,11 @@ export async function checkForUpdate(manual = true) {
             await releaseUpdate();
             return;
         }
+        const key = dialogKey(active.version);
+        const open = requested || (prefs.notify && !sessionStorage.getItem(key));
+        if (open) sessionStorage.setItem(key, "shown");
         patch({
-            open: requested || prefs.notify,
+            open,
             status: "available",
             version: active.version,
             date: active.date,
