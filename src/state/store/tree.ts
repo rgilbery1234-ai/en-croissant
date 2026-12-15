@@ -11,7 +11,6 @@ import { ANNOTATION_INFO, type Annotation } from "@/utils/annotation";
 import { getPGN } from "@/utils/chess";
 import { parseSanOrUci, positionFromFen } from "@/utils/chessops";
 import { isPrefix } from "@/utils/misc";
-import { assignRepertoireMoveRole, type RepertoireMoveRole } from "@/utils/repertoireMoveRoles";
 import { getAnnotation } from "@/utils/score";
 import { playSound } from "@/utils/sound";
 import {
@@ -60,7 +59,6 @@ export interface TreeStoreState extends TreeState {
     copyVariationPgn: (path: number[]) => void;
 
     setStart: (start: number[]) => void;
-    setRepertoireMoveRole: (path: number[], role: RepertoireMoveRole) => void;
 
     setAnnotation: (payload: Annotation) => void;
     setComment: (payload: string) => void;
@@ -419,21 +417,6 @@ export const createTreeStore = (id?: string, initialTree?: TreeState) => {
                 produce((state) => {
                     state.dirty = true;
                     state.headers.start = start;
-                }),
-            ),
-        setRepertoireMoveRole: (path, role) =>
-            set(
-                produce((state: TreeStoreState) => {
-                    if (
-                        assignRepertoireMoveRole(
-                            state.root,
-                            path,
-                            state.headers.orientation || "white",
-                            role,
-                        )
-                    ) {
-                        state.dirty = true;
-                    }
                 }),
             ),
         setAnnotation: (payload) =>

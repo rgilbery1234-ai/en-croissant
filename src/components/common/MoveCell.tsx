@@ -1,7 +1,7 @@
 import { Box, rgba, useMantineTheme } from "@mantine/core";
 import { IconFlag } from "@tabler/icons-react";
 import { useAtom } from "jotai";
-import type { KeyboardEventHandler, ReactNode, RefObject } from "react";
+import type { ReactNode, RefObject } from "react";
 import { currentShowCommentsAtom, moveNotationTypeAtom } from "@/state/atoms";
 import { ANNOTATION_INFO, type Annotation, addPieceSymbol } from "@/utils/annotation";
 import classes from "./MoveCell.module.css";
@@ -13,8 +13,6 @@ interface MoveCellProps {
   move: string;
   onClick: () => void;
   onContextMenu: (e: React.MouseEvent) => void;
-  onKeyDown?: KeyboardEventHandler<HTMLButtonElement>;
-  menuOpen?: boolean;
   fullWidth?: boolean;
   rightAccessory?: ReactNode;
   ref?: RefObject<HTMLButtonElement>;
@@ -64,9 +62,6 @@ function MoveCell(props: MoveCellProps) {
       }}
       onClick={props.onClick}
       onContextMenu={props.onContextMenu}
-      onKeyDown={props.onKeyDown}
-      aria-haspopup="menu"
-      aria-expanded={props.menuOpen}
     >
       <Box component="span" className={classes.moveText}>
         {props.isStart && <IconFlag style={{ marginRight: 5 }} size="0.875rem" />}

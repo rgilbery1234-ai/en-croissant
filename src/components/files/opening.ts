@@ -9,10 +9,6 @@ const params = generatorParameters({ enable_fuzz: true });
 
 const f = fsrs(params);
 
-export function schedulePracticeReview(card: Card, grade: Grade) {
-    return f.repeat(card, new Date())[grade];
-}
-
 export const positionSchema = z.object({
     fen: z.string(),
     answer: z.string(),
@@ -104,7 +100,9 @@ export function updateCardPerformance(
     card: Card,
     grade: 1 | 2 | 3 | 4,
 ) {
-    const { card: newCard, log } = schedulePracticeReview(card, grade);
+    const schedulingCards = f.repeat(card, new Date());
+
+    const { card: newCard, log } = schedulingCards[grade];
 
     setPositions((data) => {
         data.positions[i].card = newCard;

@@ -12,7 +12,7 @@ import type {
     AsyncStringStorage,
     SyncStorage,
 } from "jotai/vanilla/utils/atomWithStorage";
-import type { Card, Grade, ReviewLog } from "ts-fsrs";
+import type { ReviewLog } from "ts-fsrs";
 import { z } from "zod";
 import type { BestMoves, GoMode } from "@/bindings";
 import { DEFAULT_TIME_CONTROL, type OpponentSettings } from "@/components/boards/OpponentForm";
@@ -27,12 +27,6 @@ import {
     type MasterGamesOptions,
     masterOptionsSchema,
 } from "@/utils/lichess/explorer";
-import {
-    moveTrainingModes,
-    type MoveTrainingMode,
-    type TrainingPrompt,
-    type TrainingRequest,
-} from "@/utils/moveTraining";
 import { getWinChance, normalizeScore } from "@/utils/score";
 import { genID, type Tab, tabSchema } from "@/utils/tabs";
 import { getEnginesDir } from "../utils/directories";
@@ -517,57 +511,6 @@ export const practiceStateFamily = atomFamily((_tab: string) =>
     atom<PracticeState>({ phase: "idle" }),
 );
 export const practiceStateAtom = tabValue(practiceStateFamily);
-
-export const moveTrainingModeAtom = atomWithStorage<MoveTrainingMode>(
-    "repertoire-move-training-mode",
-    "off",
-    createZodStorage(z.enum(moveTrainingModes), localStorage),
-    { getOnInit: true },
-);
-
-export type MoveTrainingDeck = Record<string, { card: Card; lastRating: Grade }>;
-
-export const moveTrainingDeckFamily = atomFamily((file: string) =>
-    atomWithStorage<MoveTrainingDeck>(
-        `repertoire-move-reviews-v1:${file}`,
-        {},
-        createZodStorage(
-            z.record(
-                z.object({
-                    card: positionSchema.shape.card,
-                    lastRating: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]),
-                }),
-            ),
-            localStorage,
-        ) as unknown as SyncStorage<MoveTrainingDeck>,
-        { getOnInit: true },
-    ),
-);
-
-export const moveTrainingPromptFamily = atomFamily((_tab: string) =>
-    atom<TrainingPrompt | null>(null),
-);
-export const moveTrainingPromptAtom = tabValue(moveTrainingPromptFamily);
-
-export const moveTrainingRequestFamily = atomFamily((_tab: string) =>
-    atom<TrainingRequest | null>(null),
-);
-export const moveTrainingRequestAtom = tabValue(moveTrainingRequestFamily);
-
-export const moveTrainingDisplayFamily = atomFamily((tab: string) =>
-    atom(
-        (get) => ({
-            invisible: get(invisibleFamily(tab)),
-            comments: get(showCommentsFamily(tab)),
-            evalOpen: get(evalOpenFamily(tab)),
-        }),
-        (_get, set, display: { invisible: boolean; comments: boolean; evalOpen: boolean }) => {
-            set(invisibleFamily(tab), display.invisible);
-            set(showCommentsFamily(tab), display.comments);
-            set(evalOpenFamily(tab), display.evalOpen);
-        },
-    ),
-);
 
 export type PracticeSessionStats = {
     mode: "anki" | "full";

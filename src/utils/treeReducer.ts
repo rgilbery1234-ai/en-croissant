@@ -4,7 +4,6 @@ import { INITIAL_FEN } from "chessops/fen";
 import type { Outcome, Score } from "@/bindings";
 import type { Annotation } from "./annotation";
 import { positionFromFen } from "./chessops";
-import type { RepertoireMoveRole } from "./repertoireMoveRoles";
 
 export interface TreeState {
     root: TreeNode;
@@ -25,7 +24,6 @@ export interface TreeNode {
     shapes: DrawShape[];
     annotations: Annotation[];
     comment: string;
-    trainingRole?: RepertoireMoveRole;
     clock?: number;
 }
 
