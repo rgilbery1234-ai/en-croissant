@@ -237,10 +237,13 @@ async function firstLaunch(socket) {
     "the correct board after rapid navigation",
   );
   assert.equal(await readStorage(socket, legacyKey), classicDeck);
-  await clickButton(socket, "Start Practice");
+  await clickButton(socket, "Start Practice", true);
   await playMove(socket, "g1", "f3");
   await waitText(socket, "How difficult was this?");
+  await clickButton(socket, "Good", true);
   await clickButton(socket, "Stop");
+  const classicAfterReview = await readStorage(socket, legacyKey);
+  assert.equal(JSON.parse(classicAfterReview).logs.length, 1);
   assert.equal(readFileSync(largeFile, "utf8"), fixture.source);
   pass("360-variation PGN supports Classic review and rapid navigation without altering the PGN.");
 
@@ -251,7 +254,7 @@ async function firstLaunch(socket) {
   await clickButton(socket, "Good", true);
   await clickButton(socket, "Stop");
   assert.equal(readFileSync(largeFile, "utf8"), fixture.source);
-  assert.equal(await readStorage(socket, legacyKey), classicDeck);
+  assert.equal(await readStorage(socket, legacyKey), classicAfterReview);
   pass("Primary-only review works on the large PGN and leaves the Classic deck intact.");
 
   await openRepertoire(socket, annotatedTitle);
@@ -382,7 +385,7 @@ for (const [index, test] of [firstLaunch, secondLaunch].entries()) {
     );
     assert.equal(await invoke(socket, "plugin:app|version", {}), "0.16.4");
     await test(socket);
-    await sleep(800);
+    await sleep(5500);
   } finally {
     socket?.close();
     writeFileSync(stop, "");
