@@ -171,7 +171,7 @@ async function openRepertoire(documents, title, source, legacyDeck) {
         const action = [...document.querySelectorAll("button")].find(
           (b) => !!b.querySelector(".tabler-icon-zoom-check") && b.getClientRects().length,
         );
-        const panel = action?.closest(".mantine-Group-root")?.parentElement;
+        const panel = action?.closest(".mantine-Stack-root");
         if (!panel?.innerText.includes(title) || !panel.querySelector("cg-board") || !action)
           return false;
         action.click();
@@ -270,6 +270,11 @@ async function verify() {
       "Winawer mistake after relaunch",
     );
     report.restored = { cards: restored.cards.length, reviews: restored.reviews.length };
+    return;
+  }
+  if (process.env.CHESSORA_EXPLORER_ONLY === "1") {
+    assert.equal(report.version, "0.16.9");
+    await verifyExplorer(documents);
     return;
   }
   const referenceDir = join(process.env.APPDATA, "io.github.rgilbery1234.chessora", "db");
@@ -459,23 +464,7 @@ async function verify() {
     preservedPriorLogs: 2,
     nativeReviewPassed: true,
   };
-  if (report.version === "0.16.9") {
-    const { testExplorer } = await import("./test-repertoire-explorer-windows.mjs");
-    await testExplorer({
-      socket,
-      js,
-      wait,
-      click,
-      clickText,
-      boardAt,
-      output,
-      report,
-      documents,
-      openRepertoire,
-      fen,
-      pieces,
-    });
-  }
+  if (report.version === "0.16.9") await verifyExplorer(documents);
   if (report.version === "0.16.8") {
     const { lineSnapshot } = await import("./test-line-training-windows.mjs");
     const state = await lineSnapshot(js);
@@ -486,6 +475,24 @@ async function verify() {
       JSON.stringify({ pid: report.hardware.pid, state }),
     );
   }
+}
+
+async function verifyExplorer(documents) {
+  const { testExplorer } = await import("./test-repertoire-explorer-windows.mjs");
+  await testExplorer({
+    socket,
+    js,
+    wait,
+    click,
+    clickText,
+    boardAt,
+    output,
+    report,
+    documents,
+    openRepertoire,
+    fen,
+    pieces,
+  });
 }
 
 try {

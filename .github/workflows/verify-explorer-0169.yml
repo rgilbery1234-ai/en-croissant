@@ -1,0 +1,42 @@
+name: Targeted Explorer verification on Windows
+on:
+  push:
+    branches: [verification/repertoire-explorer-0169]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  explorer:
+    if: github.repository == 'rgilbery1234-ai/en-croissant'
+    runs-on: windows-2022
+    timeout-minutes: 15
+    env:
+      CHESSORA_EXPLORER_ONLY: "1"
+      CHESSORA_EXPLORER_BENCHMARKS: "360,500,1000"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: "10.32.1"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@v4
+        with:
+          name: repertoire-explorer-test-executable
+          run-id: '51598737717'
+          github-token: ${{ github.token }}
+          path: tested-build
+      - name: Run the outstanding Explorer cases on the existing bdceab2f build
+        run: node scripts/test-transpositions-windows.mjs tested-build/chessora.exe 0.16.9
+      - name: Verify persistence after exiting and relaunching Chessora
+        run: node scripts/test-transpositions-windows.mjs tested-build/chessora.exe 0.16.9 --relaunch
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: remaining-explorer-checks
+          path: transposition-results/

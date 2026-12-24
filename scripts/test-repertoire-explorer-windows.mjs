@@ -73,7 +73,10 @@ export async function testExplorer({
   };
 
   report.explorer = { benchmarks: [] };
-  for (const count of [100, 360, 500, 1000]) {
+  const cases = process.env.CHESSORA_EXPLORER_BENCHMARKS;
+  const benchmarks =
+    cases === undefined ? [100, 360, 500, 1000] : cases ? cases.split(",").map(Number) : [];
+  for (const count of benchmarks) {
     const fixture = largePgn(count);
     const file = await openRepertoire(documents, `Explorer benchmark ${count}`, fixture.source);
     const mount = await js(async () => {
