@@ -28,7 +28,11 @@ export type Entry = {
 
 export type Chapter = ReturnType<typeof indexChapter>;
 export const normalize = (text: string) =>
-    text.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase();
+    text
+        .normalize("NFKD")
+        .replace(/\p{M}/gu, "")
+        .toLowerCase()
+        .replace(/\bdefence\b/g, "defense");
 export const normalizeMoves = (text: string) =>
     normalize(text)
         .replace(/\d+\s*\.+/g, " ")
@@ -208,10 +212,15 @@ export function displayChildren(entry: Entry, reveal?: string) {
     });
 }
 
+const sanToken = /^(?:o-o(?:-o)?|[kqrbn]?[a-h]?[1-8]?x?[a-h][1-8](?:=[qrbn])?)$/;
+
 export function prepareSearch(query: string) {
     const words = normalize(query).trim().split(/\s+/).filter(Boolean);
     const sequence = normalizeMoves(query);
+    const movesOnly =
+        sequence.split(" ").length > 1 && sequence.split(" ").every((move) => sanToken.test(move));
     return (entry: Entry, aliases = "") => {
+        if (movesOnly) return ` ${entry.moves} `.includes(` ${sequence} `);
         const text = aliases ? `${entry.search} ${normalize(aliases)}` : entry.search;
         return (
             words.every((word) => text.includes(word)) ||

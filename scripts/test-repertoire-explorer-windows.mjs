@@ -191,6 +191,7 @@ export async function testExplorer({
   await visible("1 results");
   await clickFirst();
   await boardAt(pieces(fen("Nf3 d5 g3 Nf6 Bg2")));
+  await js(() => document.activeElement.blur());
   await webViewCommand(socket, "Input.dispatchKeyEvent", {
     type: "keyDown",
     key: "ArrowLeft",

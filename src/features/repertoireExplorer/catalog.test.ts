@@ -77,6 +77,8 @@ describe("repertoire explorer", () => {
             expect(matches(line, query)).toBe(true);
         }
         expect(matches(line, "e4 e6 c4")).toBe(false);
+        expect(matches(line, "e6 e4")).toBe(false);
+        expect(matches(line, "French Defence")).toBe(true);
         expect(matches(line, "local alias", "My local alias")).toBe(true);
         expect(model.annotated.map((e) => e.path)).toContainEqual([0, 0, 0, 0, 0, 0, 0]);
         expect(other.search).toContain("préparer".normalize("NFKD").replace(/\p{M}/gu, ""));
