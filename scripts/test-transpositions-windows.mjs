@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -495,8 +495,29 @@ async function verifyExplorer(documents) {
   });
 }
 
+function closeChessora(pid) {
+  assert.ok(Number.isInteger(pid) && pid > 0);
+  // A normal WM_CLOSE lets WebView2 flush localStorage before the Job Object
+  // is disposed. Forced shutdown is reserved for failures and timeouts.
+  execFileSync(
+    "pwsh",
+    [
+      "-NoProfile",
+      "-Command",
+      `
+    $app = Get-Process -Id ${pid} -ErrorAction Stop
+    if (-not $app.CloseMainWindow()) { throw 'Chessora window could not be closed.' }
+    Wait-Process -InputObject $app -Timeout 15 -ErrorAction Stop
+  `,
+    ],
+    { timeout: 18000, stdio: "pipe" },
+  );
+  report.closedNormally = true;
+}
+
 try {
   await verify();
+  if (report.version === "0.16.9") closeChessora(report.hardware.pid);
 } catch (error) {
   report.error = error.stack;
   if (socket) {

@@ -234,7 +234,7 @@ export async function testExplorer({
   assert.ok(saved[file.path].recent.length >= 4);
   writeFileSync(
     `${output}/explorer-snapshot.json`,
-    JSON.stringify({ path: file.path, prefs: saved[file.path] }),
+    JSON.stringify({ path: file.path, prefs: saved[file.path], pid: report.hardware.pid }),
   );
   report.explorer.navigation = {
     annotation: true,
@@ -257,6 +257,7 @@ export async function verifyExplorerRelaunch({
   report,
 }) {
   const saved = JSON.parse(readFileSync(`${output}/../explorer-snapshot.json`, "utf8"));
+  assert.notEqual(report.hardware.pid, saved.pid);
   await openRepertoire(documents, "Explorer repertoire");
   await click('[aria-label="Open repertoire explorer"]');
   await wait(
@@ -264,7 +265,7 @@ export async function verifyExplorerRelaunch({
     "Explorer after restart",
   );
   assert.deepEqual(
-    await js((key, path) => JSON.parse(localStorage.getItem(key))[path], prefs, saved.path),
+    await js((key, path) => JSON.parse(localStorage.getItem(key) ?? "{}")[path], prefs, saved.path),
     saved.prefs,
   );
   assert.equal(await js(() => document.querySelectorAll("[data-explorer-row]").length), 1);

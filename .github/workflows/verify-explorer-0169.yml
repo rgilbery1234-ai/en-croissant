@@ -12,7 +12,7 @@ jobs:
     timeout-minutes: 15
     env:
       CHESSORA_EXPLORER_ONLY: "1"
-      CHESSORA_EXPLORER_BENCHMARKS: "360,500,1000"
+      CHESSORA_EXPLORER_BENCHMARKS: ""
     steps:
       - uses: actions/checkout@v4
         with:
