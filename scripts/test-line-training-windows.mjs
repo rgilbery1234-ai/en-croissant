@@ -268,12 +268,9 @@ export async function testLineTraining({
   await text("Line reviews");
   await text("Next review");
   await shot("05-logs");
-  await js(() => {
-    location.reload();
-    return true;
-  });
-  await sleep(1000);
-  await top("practice");
+  // The native launch argument reopens Launch.pgn after reload. Load a
+  // fresh WebView document and explicitly reopen the unchanged repertoire.
+  await openRepertoire(documents, "Winawer");
   await top("train");
   await select("marked");
   await text("0 unseen");

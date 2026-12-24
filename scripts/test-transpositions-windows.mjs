@@ -141,8 +141,10 @@ async function arrows(key, times) {
 
 async function openRepertoire(documents, title, source, legacyDeck) {
   const path = join(documents, title + ".pgn");
-  writeFileSync(path, source);
-  writeFileSync(join(documents, title + ".info"), '{"type":"repertoire","tags":[]}');
+  if (source !== undefined) {
+    writeFileSync(path, source);
+    writeFileSync(join(documents, title + ".info"), '{"type":"repertoire","tags":[]}');
+  }
   const deckKey = `deck-${path}-0`;
   if (legacyDeck) {
     await js((key, deck) => localStorage.setItem(key, JSON.stringify(deck)), deckKey, legacyDeck);
