@@ -8,7 +8,7 @@ import { connect, evaluate, invoke, until, webViewCommand } from "./windows-webv
 assert.equal(process.platform, "win32");
 assert.equal(process.env.GITHUB_ACTIONS, "true", "Use a disposable Windows runner.");
 const [localCandidate, localPrevious, localNext] = process.argv.slice(2);
-const ref = process.env.GITHUB_REF_NAME ?? "";
+const ref = process.env.CHESSORA_PUBLIC_CHECK ?? process.env.GITHUB_REF_NAME ?? "";
 const versions = localCandidate
   ? [localPrevious, localNext ?? /^chessora-v(\d+\.\d+\.\d+)(?:-build\.\d+)?$/.exec(ref)?.[1]]
   : /^chessora-check-v(\d+\.\d+\.\d+)-to-v(\d+\.\d+\.\d+)$/.exec(ref)?.slice(1);
@@ -947,29 +947,51 @@ async function approvePublicDialog() {
   );
   await click("Install and restart");
   const accepted = runPowerShell(`
-    Add-Type -AssemblyName UIAutomationClient
-    Add-Type -AssemblyName UIAutomationTypes
-    $ae = [System.Windows.Automation.AutomationElement]
-    $scope = [System.Windows.Automation.TreeScope]::Descendants
-    $name = [System.Windows.Automation.PropertyCondition]::new($ae::NameProperty, "Restart Chessora")
-    $byPid = [System.Windows.Automation.PropertyCondition]::new($ae::ProcessIdProperty, [int]${app.pid})
-    $condition = [System.Windows.Automation.AndCondition]::new($name, $byPid)
-    for($i=0; $i -lt 30; $i++) {
-      $prompt = $ae::RootElement.FindFirst($scope, $condition)
-      if ($prompt) {
-        $controls = $prompt.FindAll($scope, [System.Windows.Automation.Condition]::TrueCondition)
-        if (($controls.Current.Name -join " ") -match "Install the verified Chessora update and restart now") {
-          foreach ($control in $controls) {
-            if ($control.Current.Name -match "^&?(Yes|OK)$" -and $control.Current.ControlType.ProgrammaticName -eq "ControlType.Button") {
-              $control.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-              Write-Output "approved"
-              exit 0
-            }
-          }
-        }
+    Add-Type -TypeDefinition @'
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public static class ChessoraDialog {
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+  static extern IntPtr FindWindow(string cls, string title);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
+  [DllImport("user32.dll")] static extern IntPtr GetDlgItem(IntPtr window, int id);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr window, uint msg, int len, StringBuilder text);
+  [DllImport("user32.dll")] static extern bool PostMessage(IntPtr window, uint msg, IntPtr w, IntPtr l);
+  public static string Confirm(uint expected) {
+    IntPtr prompt = FindWindow(null, "Restart Chessora");
+    if (prompt == IntPtr.Zero) return "no dialog";
+    uint pid;
+    GetWindowThreadProcessId(prompt, out pid);
+    if (pid != expected) return "different process";
+    foreach (int id in new [] { 6, 1 }) {
+      IntPtr button = GetDlgItem(prompt, id);
+      if (button == IntPtr.Zero) continue;
+      StringBuilder text = new StringBuilder(100);
+      SendMessage(button, 13, text.Capacity, text);
+      string label = text.ToString().Replace("&", "");
+      if (label == "Yes" || label == "OK") {
+        if (PostMessage(button, 0x00F5, IntPtr.Zero, IntPtr.Zero)) return "approved";
       }
+    }
+    return "no matching button";
+  }
+}
+'@
+    for ($i=0; $i -lt 25; $i++) {
+      $result = [ChessoraDialog]::Confirm(${app.pid})
+      if ($result -eq "approved") { break }
       Start-Sleep -Milliseconds 200
     }
+    Write-Output $result
   `);
+  if (accepted !== "approved") {
+    console.log(
+      "Dialog state",
+      accepted,
+      await evaluate(socket, "document.querySelector('[role=dialog] [role=status]')?.textContent"),
+    );
+  }
   assert.equal(accepted, "approved", "Expected the native Chessora installation confirmation.");
+  console.log("Approved the native Restart Chessora confirmation.");
 }
