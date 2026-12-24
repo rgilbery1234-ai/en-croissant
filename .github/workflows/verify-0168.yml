@@ -6,6 +6,10 @@ permissions:
   contents: read
 jobs:
   upgrade:
+    # GitHub restricts draft downloads to collaborators with push access.
+    if: github.repository == 'rgilbery1234-ai/en-croissant' && github.actor == 'rgilbery1234-ai'
+    permissions:
+      contents: write
     runs-on: windows-2022
     timeout-minutes: 15
     steps:
