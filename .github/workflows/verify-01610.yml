@@ -1,0 +1,45 @@
+name: Verify signed Chessora 0.16.10 upgrade
+on:
+  push:
+    branches: [verification/signed-hierarchy-01610]
+permissions:
+  contents: read
+jobs:
+  upgrade:
+    # GitHub restricts draft downloads to collaborators with push access.
+    if: github.repository == 'rgilbery1234-ai/en-croissant' && github.actor == 'rgilbery1234-ai'
+    permissions:
+      contents: write
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify draft source, checksums, permanent public key, package signature and manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $tag = 'chessora-v0.16.10'
+          $name = 'Chessora_0.16.10_x64-setup.exe'
+          if ((gh release view $tag --json isDraft --jq .isDraft) -ne 'true') { throw 'Expected draft.' }
+          gh release download $tag --dir candidate
+          $source = (Get-Content candidate/SOURCE-COMMIT.txt -Raw).Trim()
+          if ($source -ne 'e811f77d31e05d54258d48d373f784d8484c29b6') { throw 'Wrong release source.' }
+          Get-Content candidate/SHA256SUMS.txt | ForEach-Object {
+            $hash, $file = $_ -split '  ', 2
+            if ((Get-FileHash "candidate/$file" -Algorithm SHA256).Hash -ne $hash) { throw "Bad checksum for $file" }
+          }
+          $old = 'https://github.com/rgilbery1234-ai/en-croissant/releases/download/chessora-v0.16.9'
+          curl.exe -fsSL --retry 3 "$old/UPDATER-PUBLIC-KEY.txt" -o prior.pub
+          $env:CHESSORA_UPDATER_PUBLIC_KEY = (Get-Content prior.pub -Raw).Trim()
+          if ((Get-Content candidate/UPDATER-PUBLIC-KEY.txt -Raw).Trim() -cne $env:CHESSORA_UPDATER_PUBLIC_KEY) { throw 'Permanent key mismatch.' }
+          node scripts/updater-release.mjs manifest stable $tag "candidate/$name" candidate/RELEASE-NOTES.md verified.json
+          node -e "const a=require('./verified.json'),b=require('./candidate/latest.json');delete a.pub_date;delete b.pub_date;require('node:assert/strict').deepEqual(a,b)"
+      - name: Upgrade the installed Stable profile and verify Explorer compatibility
+        run: node scripts/test-stable-updater-windows.mjs candidate/Chessora_0.16.10_x64-setup.exe 0.16.9 0.16.10

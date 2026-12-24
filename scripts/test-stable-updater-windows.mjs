@@ -8,7 +8,7 @@ import { connect, evaluate, invoke, until, webViewCommand } from "./windows-webv
 assert.equal(process.platform, "win32");
 assert.equal(process.env.GITHUB_ACTIONS, "true", "Use a disposable Windows runner.");
 const [localCandidate, localPrevious, localNext] = process.argv.slice(2);
-const ref = process.env.GITHUB_REF_NAME ?? "";
+const ref = process.env.CHESSORA_PUBLIC_CHECK ?? process.env.GITHUB_REF_NAME ?? "";
 const versions = localCandidate
   ? [localPrevious, localNext ?? /^chessora-v(\d+\.\d+\.\d+)(?:-build\.\d+)?$/.exec(ref)?.[1]]
   : /^chessora-check-v(\d+\.\d+\.\d+)-to-v(\d+\.\d+\.\d+)$/.exec(ref)?.slice(1);
@@ -19,7 +19,12 @@ assert.ok(
 );
 const expansionUpgrade = previous === "0.16.0" && next === "0.16.1";
 const noveltyUpgrade = previous === "0.16.1" && next === "0.16.2";
-const transpositionUpgrade = previous === "0.16.6" && next === "0.16.7";
+const lineUpgrade = previous === "0.16.7" && next === "0.16.8";
+const explorerUpgrade = previous === "0.16.9" && next === "0.16.10";
+const preserveTraining = lineUpgrade || explorerUpgrade;
+const transpositionUpgrade = preserveTraining || (previous === "0.16.6" && next === "0.16.7");
+const explorerPane = "[data-repertoire-explorer]";
+const explorerKey = "repertoire-explorer-v1";
 const repository = "https://github.com/rgilbery1234-ai/en-croissant/releases/download";
 const release = (version) => `${repository}/chessora-v${version}`;
 const installer = (version) => `Chessora_${version}_x64-setup.exe`;
@@ -162,6 +167,12 @@ if (transpositionUpgrade) {
     { ...deck.logs[0], fen: transposed },
     { ...deck.logs[0], fen: direct, review: "2025-02-01T00:00:00.000Z" },
   ];
+  if (preserveTraining) {
+    stored[backupKey] = JSON.stringify(deck.positions);
+    deck.archivedPositions = [deck.positions[0]];
+    stored[archiveKey] = JSON.stringify(deck.archivedPositions);
+    deck.positions = [deck.positions[1]];
+  }
   stored[deckKey] = JSON.stringify(deck);
 }
 const keys = Object.keys(stored);
@@ -435,8 +446,25 @@ try {
     existingFilter = status;
     files.push(openingIndex, noveltyFilter);
   }
+  if (preserveTraining) {
+    const bytes = readFileSync(index);
+    assert.equal(bytes.toString("ascii", 0, 4), "ECSI");
+    assert.equal(bytes.readUInt32LE(4), 5);
+    const drill = join(work, "Drill.pgn");
+    const info = join(work, "Drill.info");
+    writeFileSync(drill, '[Event "Line test"]\n\n1. e4 e5 2. Nf3 $1 {Preserve [%cal Gg1f3]} *\n');
+    writeFileSync(info, readFileSync(sidecar));
+    files.push(drill, info);
+    if (manifest) {
+      assert.equal(
+        await evaluate(socket, `document.querySelectorAll('[role="dialog"]').length`),
+        1,
+      );
+    }
+  }
   const original = files.map((file) => digest(readFileSync(file)));
   const indexModified = statSync(index).mtimeMs;
+  const filterModified = existingFilter ? statSync(noveltyFilter).mtimeMs : undefined;
   await evaluate(
     socket,
     `
@@ -446,6 +474,68 @@ try {
   );
   assert.deepEqual(await readSettings(socket), stored);
 
+  let incomingLineState;
+  if (explorerUpgrade) {
+    if (manifest) await clickButton('[role="dialog"] button', "Remind me later");
+    const old = JSON.parse(stored[deckKey]);
+    await openTrainingRepertoire();
+    await awaitBrowser(
+      () => !!document.querySelector('#topRight button[aria-label="Practice Full Repertoire"]'),
+      "the v0.16.8 position deck",
+    );
+    const normalized = await readSettings(socket);
+    const classic = JSON.parse(normalized[deckKey]);
+    assert.deepEqual(classic.archivedPositions, old.archivedPositions);
+    assert.deepEqual(classic.logs, old.logs);
+    assert.deepEqual(
+      classic.positions.find((card) => card.answer === "Bg2").card,
+      old.positions[0].card,
+    );
+    stored[deckKey] = normalized[deckKey];
+    await openTrainingRepertoire("Drill");
+    await clickButton("#topRight button", "Start Line Practice");
+    await completeDrill();
+    incomingLineState = await snapshotLines();
+    assert.equal(incomingLineState.cards.length, 1);
+    assert.equal(incomingLineState.reviews.length, 1);
+    assert.ok(incomingLineState.reviews[0].completed);
+    await openExplorer();
+    await setText('input[aria-label="Search repertoire"]', "preserve");
+    await awaitBrowser(
+      () => document.querySelector("[data-repertoire-explorer]")?.innerText.includes("1 results"),
+      "existing annotated line",
+    );
+    await clickSelector("[data-explorer-row]");
+    await explorerMenu("Toggle bookmark for current position");
+    incomingLineState.explorer = await readExplorerPreferences();
+    assert.equal(incomingLineState.explorer.bookmarks.length, 1);
+    console.log(
+      "Recorded the existing line review, bookmark and recent study using the installed v0.16.9 UI.",
+    );
+  }
+  if (manifest && preserveTraining) {
+    // Direct fixture IPC emits convert_progress outside the import dialog's
+    // lifecycle. Start a fresh application session after completing all setup.
+    console.log(
+      "Fixture session conversion flag",
+      await evaluate(
+        socket,
+        `JSON.parse(sessionStorage.getItem("database-conversion-state"))?.inProgress`,
+      ),
+    );
+    await restart();
+    assert.equal(await invoke(socket, "plugin:app|version", {}), previous);
+    await until(
+      () =>
+        evaluate(
+          socket,
+          `document.querySelectorAll('[role=dialog]').length === 1 &&
+      document.body.innerText.includes("Latest available version: ${next}")`,
+        ),
+      "one startup update dialog",
+    );
+    assert.deepEqual(await readSettings(socket), stored);
+  }
   if (localCandidate) {
     await restart(localCandidate);
   } else {
@@ -482,7 +572,9 @@ try {
     if (transpositionUpgrade) {
       assert.deepEqual(await noveltyStatus(socket), existingFilter);
       await verifySearch(socket, [[], []], "novelty-filter", "exact", { position: noveltyFen });
-      await verifyTrainingRecovery();
+      if (explorerUpgrade) await verifyExplorerUpgrade(incomingLineState);
+      else if (lineUpgrade) await verifyLineUpgrade();
+      else await verifyTrainingRecovery();
       assert.deepEqual(await noveltyStatus(socket), existingFilter);
       await verifySearch(socket, [moves, []], "opening-index");
       await verifySearch(socket, cachedStats, "disk", "partial");
@@ -547,8 +639,9 @@ try {
     files.map((file) => digest(readFileSync(file))),
     original,
   );
+  if (existingFilter) assert.equal(statSync(noveltyFilter).mtimeMs, filterModified);
   const finalSettings = await readSettings(socket);
-  if (transpositionUpgrade) finalSettings[deckKey] = stored[deckKey];
+  if (transpositionUpgrade && !explorerUpgrade) finalSettings[deckKey] = stored[deckKey];
   assert.deepEqual(finalSettings, stored);
   console.log(
     `Stable ${previous} to ${next} passed with ${localCandidate ? "the signed candidate" : "the public updater"}. Repertoire, database, search index and preferences survived.`,
@@ -559,6 +652,15 @@ try {
 }
 
 async function installPublicUpdate() {
+  if (preserveTraining) await approvePublicDialog();
+  else await downloadAndInstall();
+  await verifyRestart();
+  console.log(
+    "Confirmed installed executable version and a new Chessora process before test relaunch.",
+  );
+}
+
+async function downloadAndInstall() {
   const platform = manifest.platforms["windows-x86_64"];
   const update = await invoke(socket, "plugin:updater|check", { timeout: 12000 });
   assert.equal(update?.version, next);
@@ -591,6 +693,9 @@ async function installPublicUpdate() {
     updateRid: ${update.rid}, bytesRid: ${download.bytesRid}
   })`,
   ).catch(() => {});
+}
+
+async function verifyRestart() {
   await until(
     () =>
       [next, `${next}.0`].includes(
@@ -685,7 +790,7 @@ async function verifyTrainingRecovery() {
   );
 }
 
-async function openTrainingRepertoire() {
+async function openTrainingRepertoire(title = "repertoire") {
   await evaluate(socket, 'location.assign("/files"); true');
   await until(
     () =>
@@ -693,7 +798,7 @@ async function openTrainingRepertoire() {
         socket,
         `(() => {
       if (location.pathname !== "/files") return false;
-      const entry = [...document.querySelectorAll("span, p")].find((node) => node.textContent === "repertoire");
+      const entry = [...document.querySelectorAll("span, p")].find((node) => node.textContent === ${JSON.stringify(title)});
       if (!entry) return false;
       entry.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
       return true;
@@ -762,4 +867,457 @@ async function rateClassicBishopMove() {
     }
   }
   await click("Good");
+}
+
+async function verifyLineUpgrade() {
+  const { lineSnapshot } = await import("./test-line-training-windows.mjs");
+  const js = (fn) => evaluate(socket, `(${fn})()`);
+  const state = () => lineSnapshot(js);
+  const wait = (fn, label) => until(() => js(fn), label);
+  const click = (text) =>
+    until(
+      () =>
+        evaluate(
+          socket,
+          `(() => {
+    const b = [...document.querySelectorAll("#topRight button")].find(b =>
+      (b.getAttribute("aria-label") === ${JSON.stringify(text)} || b.textContent.trim().startsWith(${JSON.stringify(text)}))
+      && b.getClientRects().length && !b.disabled);
+    if (!b) return false;
+    b.click();
+    return true;
+  })()`,
+        ),
+      text,
+    );
+  const move = async (from, to) => {
+    const box = await js(() => {
+      const { x, y, width } = document.querySelector("#left cg-board").getBoundingClientRect();
+      return { x, y, width };
+    });
+    for (const square of [from, to]) {
+      for (const type of ["mousePressed", "mouseReleased"]) {
+        await webViewCommand(socket, "Input.dispatchMouseEvent", {
+          type,
+          x: box.x + (("abcdefgh".indexOf(square[0]) + 0.5) * box.width) / 8,
+          y: box.y + ((8.5 - Number(square[1])) * box.width) / 8,
+          button: "left",
+          buttons: type === "mousePressed" ? 1 : 0,
+          clickCount: 1,
+        });
+      }
+    }
+  };
+  await verifySearch(socket, [[], []], "scan", "partial", { position: learnedFen });
+  console.log("Exercised the V5 scan, persistent cache, opening index and Bloom filter.");
+  const old = JSON.parse(stored[deckKey]);
+  await openTrainingRepertoire();
+  await rateClassicBishopMove();
+  const classic = await until(async () => {
+    const current = JSON.parse((await readSettings(socket))[deckKey]);
+    return current.logs.length === 3 && current;
+  }, "new Classic rating");
+  assert.deepEqual(classic.logs.slice(0, 2), old.logs);
+  assert.deepEqual(classic.archivedPositions, old.archivedPositions);
+  assert.equal(classic.positions.find((p) => p.answer === "Bg2").card.reps, 3);
+  console.log(
+    "Classic advanced the saved schedule, retaining prior logs and archived transposition.",
+  );
+  await openTrainingRepertoire("Drill");
+  await click("Practice Full Repertoire");
+  await wait(() => document.body.innerText.includes("Make your move"), "Full Repertoire prompt");
+  await move("g1", "f3");
+  await wait(
+    () => document.body.innerText.includes("Start Practice"),
+    "Full Repertoire completion",
+  );
+  const positionDeck = () =>
+    evaluate(
+      socket,
+      `localStorage.getItem(${JSON.stringify("deck-" + join(work, "Drill.pgn") + "-0")})`,
+    );
+  const before = await positionDeck();
+  await click("Start Line Practice");
+  await wait(() => !!document.querySelector('[data-line-phase="user"]'), "Line start");
+  await js(() => {
+    window.lineBoard = document.querySelector("#left cg-board");
+    return true;
+  });
+  await move("e2", "e4");
+  await wait(
+    () =>
+      !!document.querySelector('[data-line-phase="user"]') &&
+      document.querySelector("#bottomRight").innerText.includes("e5"),
+    "automated e5",
+  );
+  await move("g1", "f3");
+  await wait(() => !!document.querySelector('[data-line-phase="rate"]'), "Line rating");
+  assert.ok(await js(() => window.lineBoard === document.querySelector("#left cg-board")));
+  await click("Good");
+  await wait(() => document.body.innerText.includes("0 unseen · 1 eligible"), "Line recorded");
+  const saved = await state();
+  assert.equal(saved.cards.length, 1);
+  assert.equal(saved.reviews.length, 1);
+  assert.equal(saved.reviews[0].log.rating, 3);
+  assert.equal(saved.reviews[0].completed, true);
+  assert.equal(await positionDeck(), before);
+  console.log(
+    "Full Repertoire and Line Practice passed. Line completion left the position deck intact.",
+  );
+  await restart();
+  assert.deepEqual(await state(), saved);
+  if (localCandidate) {
+    await restart(bootstrap);
+    assert.equal(await invoke(socket, "plugin:app|version", {}), previous);
+    await restart(localCandidate);
+    assert.equal(await invoke(socket, "plugin:app|version", {}), next);
+    assert.deepEqual(await state(), saved);
+    console.log(
+      "Line FSRS cards and logs survived rollback to 0.16.7 and a second signed upgrade.",
+    );
+  }
+  assert.deepEqual(JSON.parse((await readSettings(socket))[deckKey]), classic);
+  assert.equal(await positionDeck(), before);
+  console.log(
+    "Normal restart preserved exact line FSRS and Classic schedules, histories and archives.",
+  );
+}
+
+async function approvePublicDialog() {
+  const click = async (label) => {
+    await until(
+      () =>
+        evaluate(
+          socket,
+          `(() => {
+      const dialog = document.querySelector('[role="dialog"]');
+      const button = [...(dialog?.querySelectorAll('button') ?? [])].find(b => b.textContent.trim() === ${JSON.stringify(label)});
+      if (!button || button.disabled) return false;
+      button.click();
+      return true;
+    })()`,
+        ),
+      label,
+    );
+  };
+  await click("Download and install");
+  await until(
+    () =>
+      evaluate(
+        socket,
+        'document.body.innerText.includes("Download verified. Chessora is ready to install the update.")',
+      ),
+    "Tauri signature verification",
+    180000,
+  );
+  assert.equal(await invoke(socket, "plugin:app|version", {}), previous);
+  console.log(
+    "One startup dialog displayed release notes. The public package downloaded and verified before installation.",
+  );
+  await click("Install and restart");
+  const accepted = runPowerShell(`
+    Add-Type -TypeDefinition @'
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public static class ChessoraDialog {
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+  static extern IntPtr FindWindow(string cls, string title);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
+  private delegate bool Visitor(IntPtr handle, IntPtr param);
+  [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr window, Visitor visitor, IntPtr arg);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder cls, int len);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr window, uint msg, int len, StringBuilder text);
+  [DllImport("user32.dll")] static extern bool PostMessage(IntPtr window, uint msg, IntPtr w, IntPtr l);
+  public static string Confirm(uint expected) {
+    IntPtr prompt = FindWindow(null, "Restart Chessora");
+    if (prompt == IntPtr.Zero) return "no dialog";
+    uint pid;
+    GetWindowThreadProcessId(prompt, out pid);
+    if (pid != expected) return "different process";
+    string result = "buttons:";
+    EnumChildWindows(prompt, (button, unused) => {
+      StringBuilder kind = new StringBuilder(100);
+      GetClassName(button, kind, kind.Capacity);
+      if (!kind.ToString().Equals("Button", StringComparison.OrdinalIgnoreCase)) return true;
+      StringBuilder text = new StringBuilder(100);
+      SendMessage(button, 13, text.Capacity, text);
+      string label = text.ToString().Replace("&", "").Trim();
+      result += " [" + label + "]";
+      if ((label == "Yes" || label == "OK") && PostMessage(button, 0x00F5, IntPtr.Zero, IntPtr.Zero)) {
+        result = "approved";
+        return false;
+      }
+      return true;
+    }, IntPtr.Zero);
+    return result;
+  }
+}
+'@
+    for ($i=0; $i -lt 25; $i++) {
+      $result = [ChessoraDialog]::Confirm(${app.pid})
+      if ($result -eq "approved") { break }
+      Start-Sleep -Milliseconds 200
+    }
+    Write-Output $result
+  `);
+  if (accepted !== "approved") {
+    console.log(
+      "Dialog state",
+      accepted,
+      await evaluate(socket, "document.querySelector('[role=dialog] [role=status]')?.textContent"),
+    );
+  }
+  assert.equal(accepted, "approved", "Expected the native Chessora installation confirmation.");
+  console.log("Approved the native Restart Chessora confirmation.");
+}
+
+function browser(fn, ...args) {
+  return evaluate(socket, `(${fn})(${args.map((arg) => JSON.stringify(arg)).join(",")})`);
+}
+
+function awaitBrowser(fn, label, ...args) {
+  return until(() => browser(fn, ...args), label);
+}
+
+async function clickButton(selector, text) {
+  await awaitBrowser(
+    (selector, text) => {
+      const button = [...document.querySelectorAll(selector)].find(
+        (element) =>
+          (text === undefined ||
+            element.getAttribute("aria-label") === text ||
+            element.textContent.trim().startsWith(text)) &&
+          element.getClientRects().length &&
+          !element.disabled,
+      );
+      if (!button) return false;
+      button.click();
+      return true;
+    },
+    text ?? selector,
+    selector,
+    text ?? null,
+  );
+}
+
+function clickSelector(selector) {
+  return awaitBrowser(
+    (selector) => {
+      const node = document.querySelector(selector);
+      if (!node?.getClientRects().length || node.disabled) return false;
+      node.click();
+      return true;
+    },
+    selector,
+    selector,
+  );
+}
+
+function setText(selector, value) {
+  return awaitBrowser(
+    (selector, value) => {
+      const input = document.querySelector(selector);
+      if (!input) return false;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      return true;
+    },
+    selector,
+    selector,
+    value,
+  );
+}
+
+async function snapshotLines() {
+  const { lineSnapshot } = await import("./test-line-training-windows.mjs");
+  return lineSnapshot(browser);
+}
+
+async function completeDrill() {
+  await awaitBrowser(
+    () => !!document.querySelector('[data-line-phase="user"]'),
+    "first line prompt",
+  );
+  const board = await browser(() => {
+    window.fixtureBoard = document.querySelector("#left cg-board");
+    const { x, y, width } = window.fixtureBoard.getBoundingClientRect();
+    return { x, y, width };
+  });
+  const move = async (from, to) => {
+    for (const square of [from, to]) {
+      for (const type of ["mousePressed", "mouseReleased"]) {
+        await webViewCommand(socket, "Input.dispatchMouseEvent", {
+          type,
+          x: board.x + (("abcdefgh".indexOf(square[0]) + 0.5) * board.width) / 8,
+          y: board.y + ((8.5 - Number(square[1])) * board.width) / 8,
+          button: "left",
+          buttons: type === "mousePressed" ? 1 : 0,
+          clickCount: 1,
+        });
+      }
+    }
+  };
+  await move("e2", "e4");
+  await awaitBrowser(
+    () =>
+      !!document.querySelector('[data-line-phase="user"]') &&
+      document.querySelector("#bottomRight").innerText.includes("e5"),
+    "automatic e5 reply",
+  );
+  await move("g1", "f3");
+  await awaitBrowser(() => !!document.querySelector('[data-line-phase="rate"]'), "line rating");
+  assert.ok(await browser(() => window.fixtureBoard === document.querySelector("#left cg-board")));
+  await clickButton("#topRight button", "Good");
+  await awaitBrowser(() => !document.querySelector("[data-line-phase]"), "saved line rating");
+}
+
+async function openExplorer() {
+  await clickSelector('[aria-label="Open repertoire explorer"]');
+  await awaitBrowser(() => !!document.querySelector("[data-explorer-row]"), "Explorer loaded");
+}
+
+async function explorerMenu(item, label = "Explorer options") {
+  await clickSelector(`[aria-label="${label}"]`);
+  await clickButton('[role="menuitem"]', item);
+}
+
+function readExplorerPreferences() {
+  return browser(
+    (key, path) => JSON.parse(localStorage.getItem(key) ?? "{}")[path],
+    explorerKey,
+    join(work, "Drill.pgn"),
+  );
+}
+
+async function verifyExplorerUpgrade({ explorer: previousExplorer, ...incoming }) {
+  const modeKey = "repertoire-explorer-hierarchy-v1";
+  assert.deepEqual(await readExplorerPreferences(), previousExplorer);
+  await verifySearch(socket, [[], []], "scan", "partial", { position: learnedFen });
+  assert.deepEqual(await snapshotLines(), incoming);
+  assert.deepEqual(await readSettings(socket), stored);
+  console.log(
+    "Existing Classic cards, archive, backup, logs, and line FSRS state survived the signed upgrade.",
+  );
+
+  await openTrainingRepertoire();
+  await openExplorer();
+  await setText('input[aria-label="Search repertoire"]', "alternative move order");
+  await awaitBrowser(
+    () => document.querySelector("[data-repertoire-explorer]")?.innerText.includes("1 results"),
+    "annotated variation",
+  );
+  await clickSelector("[data-explorer-row]");
+  await awaitBrowser(
+    () =>
+      [...document.querySelectorAll("#left cg-board piece.bishop.white")].some(
+        (piece) => piece.cgKey === "g2",
+      ),
+    "search navigated to Bg2",
+  );
+  await explorerMenu("Find current position");
+  await awaitBrowser(
+    () =>
+      document
+        .querySelector("[data-repertoire-explorer]")
+        ?.innerText.includes("2 saved occurrences"),
+    "two transpositions",
+  );
+  // The second occurrence uses the other saved move order and the same board.
+  await clickSelector('[data-explorer-row][aria-label*="Nf3 1...d5"]');
+  await awaitBrowser(
+    () =>
+      document
+        .querySelector('[data-explorer-row][aria-current="location"]')
+        ?.getAttribute("aria-label")
+        .includes("Nf3 1...d5"),
+    "study the other move order",
+  );
+  console.log("Explorer found the annotated variation and navigated both saved transpositions.");
+
+  await openTrainingRepertoire("Drill");
+  await openExplorer();
+  await explorerMenu("Expand all");
+  assert.equal(
+    await browser(() =>
+      [...document.querySelectorAll("[data-explorer-row]")].some((row) =>
+        row.innerText.includes("King's Pawn Game"),
+      ),
+    ),
+    false,
+  );
+  await explorerMenu("Detailed");
+  await awaitBrowser(
+    () =>
+      [...document.querySelectorAll("[data-explorer-row]")].some((row) =>
+        row.innerText.includes("King's Pawn Game"),
+      ),
+    "Detailed introductory opening group",
+  );
+  await explorerMenu("Simplified");
+  await awaitBrowser(
+    () =>
+      [...document.querySelectorAll("[data-explorer-row]")].every(
+        (row) => !row.innerText.includes("King's Pawn Game"),
+      ),
+    "Simplified shared opening",
+  );
+  await explorerMenu("Rename group", "Actions for Line test");
+  await setText('input[aria-label="Custom group name"]', "Signed upgrade group");
+  await clickButton(`${explorerPane} button`, "Save");
+  await explorerMenu("Train this branch", "Actions for Signed upgrade group");
+  await awaitBrowser(
+    () => !!document.querySelector('[data-line-phase="user"]'),
+    "Explorer branch prompt",
+  );
+  assert.equal(await browser(() => !!document.querySelector("[data-repertoire-explorer]")), false);
+  await completeDrill();
+  const afterReview = await snapshotLines();
+  assert.equal(afterReview.cards.length, incoming.cards.length);
+  assert.equal(afterReview.reviews.length, incoming.reviews.length + 1);
+  assert.deepEqual(afterReview.reviews[0], incoming.reviews[0]);
+  assert.equal(afterReview.cards[0].id, incoming.cards[0].id);
+  assert.equal(afterReview.cards[0].entry.card.reps, incoming.cards[0].entry.card.reps + 1);
+
+  await awaitBrowser(
+    () => !!document.querySelector("[data-repertoire-explorer]"),
+    "Explorer restored after practice",
+  );
+  await setText('input[aria-label="Search repertoire"]', "preserve");
+  await awaitBrowser(
+    () => document.querySelector("[data-repertoire-explorer]")?.innerText.includes("1 results"),
+    "annotated Drill line",
+  );
+  await clickSelector("[data-explorer-row]");
+  await explorerMenu("Detailed");
+  await explorerMenu("Collapse all");
+  const readExplorer = () =>
+    browser(
+      (key, path) => JSON.parse(localStorage.getItem(key) ?? "{}")[path],
+      explorerKey,
+      join(work, "Drill.pgn"),
+    );
+  const preferences = await readExplorer();
+  assert.equal(preferences.chapterExpansion[0], false);
+  assert.equal(preferences.bookmarks.length, 1);
+  assert.equal(preferences.recent[0].id, preferences.bookmarks[0].id);
+  assert.deepEqual(Object.values(preferences.names), ["Signed upgrade group"]);
+  console.log("Branch training updated the same line card and retained its pre-upgrade review.");
+
+  await restart();
+  assert.equal(await invoke(socket, "plugin:app|version", {}), next);
+  assert.deepEqual(await readExplorer(), preferences);
+  assert.equal(await browser((key) => JSON.parse(localStorage.getItem(key)), modeKey), "detailed");
+  assert.deepEqual(await snapshotLines(), afterReview);
+  assert.deepEqual(await readSettings(socket), stored);
+  await openTrainingRepertoire("Drill");
+  await openExplorer();
+  const rows = await browser(() =>
+    [...document.querySelectorAll("[data-explorer-row]")].map((row) => row.innerText),
+  );
+  assert.equal(rows.length, 1);
+  assert.ok(rows[0].includes("Signed upgrade group"));
+  console.log(
+    "Normal restart restored Detailed mode, the renamed group, collapsed hierarchy, bookmark, recent study, and both FSRS histories.",
+  );
 }
