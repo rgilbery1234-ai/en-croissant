@@ -19,7 +19,8 @@ assert.ok(
 );
 const expansionUpgrade = previous === "0.16.0" && next === "0.16.1";
 const noveltyUpgrade = previous === "0.16.1" && next === "0.16.2";
-const transpositionUpgrade = previous === "0.16.6" && next === "0.16.7";
+const lineUpgrade = previous === "0.16.7" && next === "0.16.8";
+const transpositionUpgrade = lineUpgrade || (previous === "0.16.6" && next === "0.16.7");
 const repository = "https://github.com/rgilbery1234-ai/en-croissant/releases/download";
 const release = (version) => `${repository}/chessora-v${version}`;
 const installer = (version) => `Chessora_${version}_x64-setup.exe`;
@@ -162,6 +163,12 @@ if (transpositionUpgrade) {
     { ...deck.logs[0], fen: transposed },
     { ...deck.logs[0], fen: direct, review: "2025-02-01T00:00:00.000Z" },
   ];
+  if (lineUpgrade) {
+    stored[backupKey] = JSON.stringify(deck.positions);
+    deck.archivedPositions = [deck.positions[0]];
+    stored[archiveKey] = JSON.stringify(deck.archivedPositions);
+    deck.positions = [deck.positions[1]];
+  }
   stored[deckKey] = JSON.stringify(deck);
 }
 const keys = Object.keys(stored);
@@ -435,6 +442,22 @@ try {
     existingFilter = status;
     files.push(openingIndex, noveltyFilter);
   }
+  if (lineUpgrade) {
+    const bytes = readFileSync(index);
+    assert.equal(bytes.toString("ascii", 0, 4), "ECSI");
+    assert.equal(bytes.readUInt32LE(4), 5);
+    const drill = join(work, "Drill.pgn");
+    const info = join(work, "Drill.info");
+    writeFileSync(drill, '[Event "Line test"]\n\n1. e4 e5 2. Nf3 $1 {Preserve [%cal Gg1f3]} *\n');
+    writeFileSync(info, readFileSync(sidecar));
+    files.push(drill, info);
+    if (manifest) {
+      assert.equal(
+        await evaluate(socket, `document.querySelectorAll('[role="dialog"]').length`),
+        1,
+      );
+    }
+  }
   const original = files.map((file) => digest(readFileSync(file)));
   const indexModified = statSync(index).mtimeMs;
   await evaluate(
@@ -482,7 +505,8 @@ try {
     if (transpositionUpgrade) {
       assert.deepEqual(await noveltyStatus(socket), existingFilter);
       await verifySearch(socket, [[], []], "novelty-filter", "exact", { position: noveltyFen });
-      await verifyTrainingRecovery();
+      if (lineUpgrade) await verifyLineUpgrade();
+      else await verifyTrainingRecovery();
       assert.deepEqual(await noveltyStatus(socket), existingFilter);
       await verifySearch(socket, [moves, []], "opening-index");
       await verifySearch(socket, cachedStats, "disk", "partial");
@@ -559,6 +583,15 @@ try {
 }
 
 async function installPublicUpdate() {
+  if (lineUpgrade) await approvePublicDialog();
+  else await downloadAndInstall();
+  await verifyRestart();
+  console.log(
+    "Confirmed installed executable version and a new Chessora process before test relaunch.",
+  );
+}
+
+async function downloadAndInstall() {
   const platform = manifest.platforms["windows-x86_64"];
   const update = await invoke(socket, "plugin:updater|check", { timeout: 12000 });
   assert.equal(update?.version, next);
@@ -591,6 +624,9 @@ async function installPublicUpdate() {
     updateRid: ${update.rid}, bytesRid: ${download.bytesRid}
   })`,
   ).catch(() => {});
+}
+
+async function verifyRestart() {
   await until(
     () =>
       [next, `${next}.0`].includes(
@@ -685,7 +721,7 @@ async function verifyTrainingRecovery() {
   );
 }
 
-async function openTrainingRepertoire() {
+async function openTrainingRepertoire(title = "repertoire") {
   await evaluate(socket, 'location.assign("/files"); true');
   await until(
     () =>
@@ -693,7 +729,7 @@ async function openTrainingRepertoire() {
         socket,
         `(() => {
       if (location.pathname !== "/files") return false;
-      const entry = [...document.querySelectorAll("span, p")].find((node) => node.textContent === "repertoire");
+      const entry = [...document.querySelectorAll("span, p")].find((node) => node.textContent === ${JSON.stringify(title)});
       if (!entry) return false;
       entry.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
       return true;
@@ -762,4 +798,178 @@ async function rateClassicBishopMove() {
     }
   }
   await click("Good");
+}
+
+async function verifyLineUpgrade() {
+  const { lineSnapshot } = await import("./test-line-training-windows.mjs");
+  const js = (fn) => evaluate(socket, `(${fn})()`);
+  const state = () => lineSnapshot(js);
+  const wait = (fn, label) => until(() => js(fn), label);
+  const click = (text) =>
+    until(
+      () =>
+        evaluate(
+          socket,
+          `(() => {
+    const b = [...document.querySelectorAll("#topRight button")].find(b =>
+      (b.getAttribute("aria-label") === ${JSON.stringify(text)} || b.textContent.trim().startsWith(${JSON.stringify(text)}))
+      && b.getClientRects().length && !b.disabled);
+    if (!b) return false;
+    b.click();
+    return true;
+  })()`,
+        ),
+      text,
+    );
+  const move = async (from, to) => {
+    const box = await js(() => {
+      const { x, y, width } = document.querySelector("#left cg-board").getBoundingClientRect();
+      return { x, y, width };
+    });
+    for (const square of [from, to]) {
+      for (const type of ["mousePressed", "mouseReleased"]) {
+        await webViewCommand(socket, "Input.dispatchMouseEvent", {
+          type,
+          x: box.x + (("abcdefgh".indexOf(square[0]) + 0.5) * box.width) / 8,
+          y: box.y + ((8.5 - Number(square[1])) * box.width) / 8,
+          button: "left",
+          buttons: type === "mousePressed" ? 1 : 0,
+          clickCount: 1,
+        });
+      }
+    }
+  };
+  await verifySearch(socket, [[], []], "scan", "partial", { position: learnedFen });
+  console.log("Exercised the V5 scan, persistent cache, opening index and Bloom filter.");
+  const old = JSON.parse(stored[deckKey]);
+  await openTrainingRepertoire();
+  await rateClassicBishopMove();
+  const classic = await until(async () => {
+    const current = JSON.parse((await readSettings(socket))[deckKey]);
+    return current.logs.length === 3 && current;
+  }, "new Classic rating");
+  assert.deepEqual(classic.logs.slice(0, 2), old.logs);
+  assert.deepEqual(classic.archivedPositions, old.archivedPositions);
+  assert.equal(classic.positions.find((p) => p.answer === "Bg2").card.reps, 3);
+  console.log(
+    "Classic advanced the saved schedule, retaining prior logs and archived transposition.",
+  );
+  await openTrainingRepertoire("Drill");
+  await click("Practice Full Repertoire");
+  await wait(() => document.body.innerText.includes("Make your move"), "Full Repertoire prompt");
+  await move("g1", "f3");
+  await wait(
+    () => document.body.innerText.includes("Start Practice"),
+    "Full Repertoire completion",
+  );
+  const positionDeck = () =>
+    evaluate(
+      socket,
+      `localStorage.getItem(${JSON.stringify("deck-" + join(work, "Drill.pgn") + "-0")})`,
+    );
+  const before = await positionDeck();
+  await click("Start Line Practice");
+  await wait(() => !!document.querySelector('[data-line-phase="user"]'), "Line start");
+  await js(() => {
+    window.lineBoard = document.querySelector("#left cg-board");
+    return true;
+  });
+  await move("e2", "e4");
+  await wait(
+    () =>
+      !!document.querySelector('[data-line-phase="user"]') &&
+      document.querySelector("#bottomRight").innerText.includes("e5"),
+    "automated e5",
+  );
+  await move("g1", "f3");
+  await wait(() => !!document.querySelector('[data-line-phase="rate"]'), "Line rating");
+  assert.ok(await js(() => window.lineBoard === document.querySelector("#left cg-board")));
+  await click("Good");
+  await wait(() => document.body.innerText.includes("0 unseen · 1 eligible"), "Line recorded");
+  const saved = await state();
+  assert.equal(saved.cards.length, 1);
+  assert.equal(saved.reviews.length, 1);
+  assert.equal(saved.reviews[0].log.rating, 3);
+  assert.equal(saved.reviews[0].completed, true);
+  assert.equal(await positionDeck(), before);
+  console.log(
+    "Full Repertoire and Line Practice passed. Line completion left the position deck intact.",
+  );
+  await restart();
+  assert.deepEqual(await state(), saved);
+  if (localCandidate) {
+    await restart(bootstrap);
+    assert.equal(await invoke(socket, "plugin:app|version", {}), previous);
+    await restart(localCandidate);
+    assert.equal(await invoke(socket, "plugin:app|version", {}), next);
+    assert.deepEqual(await state(), saved);
+    console.log(
+      "Line FSRS cards and logs survived rollback to 0.16.7 and a second signed upgrade.",
+    );
+  }
+  assert.deepEqual(JSON.parse((await readSettings(socket))[deckKey]), classic);
+  assert.equal(await positionDeck(), before);
+  console.log(
+    "Normal restart preserved exact line FSRS and Classic schedules, histories and archives.",
+  );
+}
+
+async function approvePublicDialog() {
+  const click = async (label) => {
+    await until(
+      () =>
+        evaluate(
+          socket,
+          `(() => {
+      const dialog = document.querySelector('[role="dialog"]');
+      const button = [...(dialog?.querySelectorAll('button') ?? [])].find(b => b.textContent.trim() === ${JSON.stringify(label)});
+      if (!button || button.disabled) return false;
+      button.click();
+      return true;
+    })()`,
+        ),
+      label,
+    );
+  };
+  await click("Download and install");
+  await until(
+    () =>
+      evaluate(
+        socket,
+        'document.body.innerText.includes("Download verified. Chessora is ready to install the update.")',
+      ),
+    "Tauri signature verification",
+    180000,
+  );
+  assert.equal(await invoke(socket, "plugin:app|version", {}), previous);
+  console.log(
+    "One startup dialog displayed release notes. The public package downloaded and verified before installation.",
+  );
+  await click("Install and restart");
+  const accepted = runPowerShell(`
+    Add-Type -AssemblyName UIAutomationClient
+    Add-Type -AssemblyName UIAutomationTypes
+    $ae = [System.Windows.Automation.AutomationElement]
+    $scope = [System.Windows.Automation.TreeScope]::Descendants
+    $name = [System.Windows.Automation.PropertyCondition]::new($ae::NameProperty, "Restart Chessora")
+    $byPid = [System.Windows.Automation.PropertyCondition]::new($ae::ProcessIdProperty, [int]${app.pid})
+    $condition = [System.Windows.Automation.AndCondition]::new($name, $byPid)
+    for($i=0; $i -lt 30; $i++) {
+      $prompt = $ae::RootElement.FindFirst($scope, $condition)
+      if ($prompt) {
+        $controls = $prompt.FindAll($scope, [System.Windows.Automation.Condition]::TrueCondition)
+        if (($controls.Current.Name -join " ") -match "Install the verified Chessora update and restart now") {
+          foreach ($control in $controls) {
+            if ($control.Current.Name -match "^&?(Yes|OK)$" -and $control.Current.ControlType.ProgrammaticName -eq "ControlType.Button") {
+              $control.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+              Write-Output "approved"
+              exit 0
+            }
+          }
+        }
+      }
+      Start-Sleep -Milliseconds 200
+    }
+  `);
+  assert.equal(accepted, "approved", "Expected the native Chessora installation confirmation.");
 }
