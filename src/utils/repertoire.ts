@@ -1,268 +1,96 @@
-import { searchPosition } from "./db";
-import { getNodeAtPath, type TreeNode, treeIterator } from "./treeReducer";
-import { TreeStoreState } from "@/state/store/tree";
 import { memoize } from "proxy-memoize";
+import type { TreeStoreState } from "@/state/store/tree";
+import { type CoverageRule, coverageGaps, solveCoverage } from "./coverageGraph";
+import { searchPosition } from "./db";
+import type { RepertoireIndex } from "./repertoireIndex";
+import { type TreeNode, treeIterator } from "./treeReducer";
 
 export type PositionMove = {
     san: string;
     games: number;
-    totalGames: number;
     frequency: number;
     white: number;
     draw: number;
     black: number;
-    inRepertoire: boolean;
+    savedPath?: number[];
     coverage: number;
-    childIndex: number;
 };
 
 export async function computeTreeCoverage(
-    root: TreeNode,
+    index: RepertoireIndex,
+    start: string,
     userColor: "white" | "black",
     dbPath: string,
     minGames: number,
-    startPath: number[] = [],
-    search?: { tab: string; signal: AbortSignal },
-): Promise<{
-    coverageMap: Map<string, number>;
-    gamesMap: Map<string, number>;
-    missingGamesMap: Map<string, number>;
-}> {
-    const userParity = userColor === "white" ? 0 : 1;
-    const coverageMap = new Map<string, number>();
-    const gamesMap = new Map<string, number>();
-    const missingGamesMap = new Map<string, number>();
-    const fenCoverageCache = new Map<string, Promise<number>>();
-    const fenMissingCache = new Map<string, number>();
+    search: { tab: string; signal: AbortSignal },
+) {
+    const graph = new Map<string, CoverageRule>();
+    const pending = new Set([start]);
+    for (const key of pending) {
+        search.signal.throwIfAborted();
+        const position = index.positions.get(key);
+        if (!position) continue;
 
-    async function getDbMoves(
-        fen: string,
-    ): Promise<{ moves: { move: string; games: number }[]; total: number }> {
         const [openings] = await searchPosition(
             {
                 path: dbPath,
                 type: "exact",
-                fen,
+                fen: position.fen,
                 color: "white",
                 player: null,
                 result: "any",
             },
-            search?.tab ?? "coverage-calc",
-            { signal: search?.signal, includeGames: false, background: true, opening: "learn" },
+            search.tab,
+            { signal: search.signal, includeGames: false, background: true, opening: "learn" },
         );
+        const total = openings.reduce((sum, line) => sum + line.white + line.draw + line.black, 0);
+        const moves = openings
+            .filter((line) => line.move !== "*")
+            .map((line) => ({ san: line.move, games: line.white + line.draw + line.black }))
+            .filter(({ games }) => games > 0);
+        const rule: CoverageRule = {
+            choose: position.turn === userColor,
+            edges: [],
+            missingWeight: 0,
+            missingGames: 0,
+        };
 
-        const moves = [];
-        let total = 0;
-        for (const opening of openings) {
-            const games = opening.white + opening.draw + opening.black;
-            total += games;
-            if (opening.move !== "*") moves.push({ move: opening.move, games });
-        }
-        return { moves, total };
-    }
-
-    async function compute(node: TreeNode, path: number[]): Promise<number> {
-        search?.signal.throwIfAborted();
-        const pathKey = path.join(",");
-
-        if (node.children.length === 0 && fenCoverageCache.has(node.fen)) {
-            const transpositionCoverage = await fenCoverageCache.get(node.fen)!;
-            coverageMap.set(pathKey, transpositionCoverage);
-            const { total: totalGames } = await getDbMoves(node.fen);
-            gamesMap.set(pathKey, totalGames);
-            missingGamesMap.set(pathKey, fenMissingCache.get(node.fen) ?? 0);
-            return transpositionCoverage;
-        }
-
-        if (node.children.length > 0 && !fenCoverageCache.has(node.fen)) {
-            const promise = computeNode(node, path);
-            fenCoverageCache.set(node.fen, promise);
-            return promise;
-        }
-
-        return computeNode(node, path);
-    }
-
-    async function computeNode(node: TreeNode, path: number[]): Promise<number> {
-        const pathKey = path.join(",");
-
-        const { moves: dbMoves, total: totalGames } = await getDbMoves(node.fen);
-        gamesMap.set(pathKey, totalGames);
-
-        if (totalGames < minGames) {
-            coverageMap.set(pathKey, 1);
-            missingGamesMap.set(pathKey, 0);
-            fenMissingCache.set(node.fen, 0);
-            return 1;
-        }
-
-        const isOpponentTurn = node.halfMoves % 2 !== userParity;
-
-        if (isOpponentTurn) {
-            if (node.children.length === 0) {
-                const partialCoverage = Math.min(minGames / totalGames, 1);
-                coverageMap.set(pathKey, partialCoverage);
-                const maxMissing = dbMoves
-                    .filter((m) => m.games >= minGames)
-                    .reduce((max, m) => Math.max(max, m.games), 0);
-                missingGamesMap.set(pathKey, maxMissing);
-                fenMissingCache.set(node.fen, maxMissing);
-                return partialCoverage;
-            }
-            const significantMoves = dbMoves.filter((m) => m.games >= minGames);
-            const significantTotal = significantMoves.reduce((acc, m) => acc + m.games, 0);
-
-            if (significantTotal === 0) {
-                coverageMap.set(pathKey, 1);
-                missingGamesMap.set(pathKey, 0);
-                fenMissingCache.set(node.fen, 0);
-                return 1;
-            }
-
-            let coverage = 0;
-            let maxMissingChildGames = 0;
-            for (const dbMove of significantMoves) {
-                const childIdx = node.children.findIndex((c) => c.san === dbMove.move);
-                if (childIdx !== -1) {
-                    const frequency = dbMove.games / significantTotal;
-                    const childCoverage = await compute(node.children[childIdx], [
-                        ...path,
-                        childIdx,
-                    ]);
-                    coverage += frequency * childCoverage;
-                } else {
-                    if (dbMove.games > maxMissingChildGames) {
-                        maxMissingChildGames = dbMove.games;
-                    }
+        if (total >= minGames && moves.length) {
+            if (rule.choose) {
+                // One playable saved reply suffices. Every reply gets its own visible coverage.
+                rule.edges = [...position.moves.values()]
+                    .sort((a, b) => a.san.localeCompare(b.san))
+                    .map((move) => ({ target: move.target, weight: 1 }));
+                if (!rule.edges.length) {
+                    rule.missingWeight = 1;
+                    rule.missingGames = total;
                 }
-            }
-            coverageMap.set(pathKey, coverage);
-            missingGamesMap.set(pathKey, maxMissingChildGames);
-            fenMissingCache.set(node.fen, maxMissingChildGames);
-            return coverage;
-        }
-        if (node.children.length === 0) {
-            coverageMap.set(pathKey, 0);
-            missingGamesMap.set(pathKey, totalGames);
-            fenMissingCache.set(node.fen, totalGames);
-            return 0;
-        }
-        const childCoverage = await compute(node.children[0], [...path, 0]);
-        coverageMap.set(pathKey, childCoverage);
-        missingGamesMap.set(pathKey, 0);
-        fenMissingCache.set(node.fen, 0);
-        return childCoverage;
-    }
-
-    const startNode = getNodeAtPath(root, startPath);
-    await compute(startNode, startPath);
-    return { coverageMap, gamesMap, missingGamesMap };
-}
-
-export function findNextGap(
-    root: TreeNode,
-    startPath: number[],
-    userColor: "white" | "black",
-    coverageMap: Map<string, number>,
-    gamesMap: Map<string, number>,
-    minGames: number,
-): number[] | null {
-    const userParity = userColor === "white" ? 0 : 1;
-    const startNode = getNodeAtPath(root, startPath);
-
-    function findNextInSubtree(node: TreeNode, path: number[]): number[] | null {
-        const pathKey = path.join(",");
-        const coverage = coverageMap.get(pathKey) ?? 0;
-        const games = gamesMap.get(pathKey) ?? 0;
-
-        if (coverage >= 1 || games < minGames) {
-            return null;
-        }
-
-        const isUserTurn = node.halfMoves % 2 === userParity;
-
-        for (let i = 0; i < node.children.length; i++) {
-            const result = findNextInSubtree(node.children[i], [...path, i]);
-            if (result) return result;
-        }
-
-        if (path.length > startPath.length) {
-            if (isUserTurn && node.children.length === 0) {
-                return path;
-            }
-
-            if (!isUserTurn) {
-                return path;
-            }
-        }
-
-        return null;
-    }
-
-    return findNextInSubtree(startNode, startPath);
-}
-
-export function findBiggestGap(
-    root: TreeNode,
-    userColor: "white" | "black",
-    coverageMap: Map<string, number>,
-    gamesMap: Map<string, number>,
-    missingGamesMap: Map<string, number>,
-    minGames: number,
-    startPath: number[] = [],
-): number[] | null {
-    const userParity = userColor === "white" ? 0 : 1;
-    const startNode = getNodeAtPath(root, startPath);
-
-    let maxMissing = -1;
-    let bestPath: number[] | null = null;
-
-    function traverse(node: TreeNode, path: number[]): boolean {
-        const pathKey = path.join(",");
-        const coverage = coverageMap.get(pathKey) ?? 0;
-        const games = gamesMap.get(pathKey) ?? 0;
-        const missing = missingGamesMap.get(pathKey) ?? 0;
-
-        if (coverage >= 1 || games < minGames) {
-            return false;
-        }
-
-        const isUserTurn = node.halfMoves % 2 === userParity;
-
-        let childHasGap = false;
-        for (let i = 0; i < node.children.length; i++) {
-            const hasGap = traverse(node.children[i], [...path, i]);
-            if (hasGap) {
-                childHasGap = true;
-            }
-        }
-
-        if (path.length > startPath.length) {
-            let isGap = false;
-            if (isUserTurn && node.children.length === 0) {
-                isGap = true;
-            } else if (!isUserTurn && !childHasGap) {
-                isGap = true;
-            }
-
-            if (isGap) {
-                if (missing > maxMissing) {
-                    maxMissing = missing;
-                    bestPath = path;
-                } else if (missing === maxMissing && bestPath !== null) {
-                    if (path.length < bestPath.length) {
-                        bestPath = path;
+            } else {
+                const relevant = moves
+                    .filter(({ games }) => games >= minGames)
+                    .sort((a, b) => a.san.localeCompare(b.san));
+                const relevantTotal = relevant.reduce((sum, { games }) => sum + games, 0);
+                for (const { san, games } of relevant) {
+                    const saved = position.moves.get(san);
+                    if (saved) {
+                        rule.edges.push({ target: saved.target, weight: games / relevantTotal });
+                    } else {
+                        rule.missingWeight += games / relevantTotal;
+                        rule.missingGames = Math.max(rule.missingGames, games);
                     }
                 }
             }
         }
-
-        return true;
+        graph.set(key, rule);
+        for (const edge of rule.edges) pending.add(edge.target);
     }
-
-    traverse(startNode, startPath);
-    return bestPath;
+    search.signal.throwIfAborted();
+    const { coverage, relevant } = solveCoverage(graph);
+    const { nearest, biggest } = coverageGaps(relevant, start);
+    return { coverage, nearest, biggest };
 }
+
+export type RepertoireCoverage = Awaited<ReturnType<typeof computeTreeCoverage>>;
 
 function getTreeStats(root: TreeNode) {
     const iterator = treeIterator(root);

@@ -1,0 +1,50 @@
+name: Native Windows transposition awareness
+on:
+  push:
+    branches: [feature/transposition-awareness]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    if: github.repository == 'rgilbery1234-ai/en-croissant' && github.ref_name == 'feature/transposition-awareness'
+    runs-on: windows-2022
+    timeout-minutes: 45
+    env:
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: "false"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: "10.32.1"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint:ci
+      - run: pnpm test
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: ./src-tauri -> target
+          key: transposition-awareness-windows
+          cache-on-failure: true
+      - run: ./scripts/prepare-database-tools.ps1
+      - name: Build the Windows test executable
+        run: pnpm tauri build --target x86_64-pc-windows-msvc --no-bundle -- --locked
+      - name: Test Build and Classic Practice in Tauri under an 8 GiB cap
+        run: node scripts/test-transpositions-windows.mjs src-tauri/target/x86_64-pc-windows-msvc/release/chessora.exe
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: transposition-windows-results
+          path: transposition-results/

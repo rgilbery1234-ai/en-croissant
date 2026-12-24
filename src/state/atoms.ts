@@ -470,12 +470,14 @@ const reviewLogSchema = z
 
 const practiceDataSchema = z.object({
     positions: positionSchema.array(),
+    archivedPositions: positionSchema.array().optional(),
     logs: reviewLogSchema.array(),
 });
 
 export type PracticeData = {
     positions: Position[];
-    logs: (ReviewLog & { fen: string })[];
+    archivedPositions?: Position[];
+    logs: (ReviewLog & { fen: string; answer?: string })[];
 };
 
 export const deckAtomFamily = atomFamily(
@@ -487,6 +489,7 @@ export const deckAtomFamily = atomFamily(
                 logs: [],
             },
             createZodStorage(practiceDataSchema, localStorage) as any as SyncStorage<PracticeData>, // TODO: fix types
+            { getOnInit: true },
         ),
 
     (a, b) => a.file === b.file && a.game === b.game,

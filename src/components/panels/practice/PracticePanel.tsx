@@ -29,7 +29,7 @@ import {
 } from "@tabler/icons-react";
 import dayjs from "dayjs";
 import { useAtom, useAtomValue, useSetAtom } from "jotai";
-import { useCallback, useContext, useEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useHotkeys } from "react-hotkeys-hook";
 import { useTranslation } from "react-i18next";
 import { formatDate } from "ts-fsrs";
@@ -38,7 +38,8 @@ import { useStore } from "zustand";
 import ConfirmModal from "@/components/common/ConfirmModal";
 import { TreeStateContext } from "@/components/common/TreeStateContext";
 import {
-  buildFromTree,
+  findPracticePositions,
+  practicePath,
   formatReviewInterval,
   getCardForReview,
   getNextReviewTimes,
@@ -61,18 +62,27 @@ import {
   practiceAutoDifficultyAtom,
 } from "@/state/atoms";
 import { getTabFile, getTabGameNumber } from "@/utils/tabs";
-import { findFen, getNodeAtPath } from "@/utils/treeReducer";
+import { indexRepertoire, repertoirePositionKey } from "@/utils/repertoireIndex";
+import { getNodeAtPath } from "@/utils/treeReducer";
 import RepertoireInfo from "./RepertoireInfo";
+
+const rootPath: number[] = [];
 
 function PracticePanel() {
   const { t } = useTranslation();
 
   const store = useContext(TreeStateContext)!;
-  const root = useStore(store, (s) => s.root);
-  const headers = useStore(store, (s) => s.headers);
+  const repertoire = useStore(store, (s) => indexRepertoire(s.root));
+  const orientation = useStore(store, (s) => s.headers.orientation || "white");
+  const start = useStore(store, (s) => s.headers.start) ?? rootPath;
+  const prompts = useMemo(
+    () => findPracticePositions(repertoire, orientation, start),
+    [repertoire, orientation, start],
+  );
   const goToMove = useStore(store, (s) => s.goToMove);
   const setPracticePath = useStore(store, (s) => s.setPracticePath);
   const currentFen = useStore(store, (s) => s.currentNode().fen);
+  const currentAnswer = useStore(store, (s) => s.currentNode().children[0]?.san);
 
   const currentTab = useAtomValue(currentTabAtom);
   const tabFile = getTabFile(currentTab);
@@ -89,38 +99,20 @@ function PracticePanel() {
     added: number;
     removed: number;
   } | null>(null);
-  const deckPositionsRef = useRef(deck.positions);
-  deckPositionsRef.current = deck.positions;
-  const lastSyncedTreeRef = useRef<string | null>(null);
+  const deckRef = useRef(deck);
+  deckRef.current = deck;
 
   useEffect(() => {
-    const treeFingerprint = JSON.stringify(root);
-    if (lastSyncedTreeRef.current === treeFingerprint) return;
-
-    const orientation = headers.orientation || "white";
-    const start = headers.start || [];
-
-    if (deckPositionsRef.current.length === 0) {
-      const newDeck = buildFromTree(root, orientation, start);
-      if (newDeck.length > 0) {
-        setDeck({ positions: newDeck, logs: [] });
-      }
-    } else {
-      // Sync existing deck with tree changes
-      const { positions, added, removed } = syncDeck(
-        deckPositionsRef.current,
-        root,
-        orientation,
-        start,
-      );
-      if (added > 0 || removed > 0) {
-        setDeck((prev) => ({ ...prev, positions }));
-        setSyncMessage({ added, removed });
-        setTimeout(() => setSyncMessage(null), 5000);
-      }
+    const current = deckRef.current;
+    const { deck: synced, added, removed } = syncDeck(current, prompts);
+    if (synced !== current) setDeck(synced);
+    if (current.positions.length > 0 && (added > 0 || removed > 0)) {
+      setSyncMessage({ added, removed });
+      const timer = setTimeout(() => setSyncMessage(null), 5000);
+      return () => clearTimeout(timer);
     }
-    lastSyncedTreeRef.current = treeFingerprint;
-  }, [root, headers, setDeck]);
+    setSyncMessage(null);
+  }, [prompts, setDeck]);
 
   const stats = getStats(deck.positions);
 
@@ -151,7 +143,8 @@ function PracticePanel() {
         c = getCardForReview(deck.positions);
       }
 
-      if (!c) {
+      const path = c ? practicePath(prompts, c.fen, c.answer) : undefined;
+      if (!c || !path) {
         setPracticeState({ phase: "idle" });
         setPracticePath(null);
         setInvisible(false);
@@ -159,20 +152,24 @@ function PracticePanel() {
         setEvalOpen(true);
         return;
       }
-      const path = findFen(c.fen, root);
       goToMove(path);
       setPracticePath(path);
       setInvisible(true);
       setShowComments(false);
       setEvalOpen(false);
       setCardStartTime(Date.now());
-      setPracticeState({ phase: "waiting", currentFen: c.fen });
+      setPracticeState({
+        phase: "waiting",
+        currentFen: getNodeAtPath(store.getState().root, path).fen,
+        answer: c.answer,
+      });
     },
     [
       deck.positions,
       sessionStats.mode,
       sessionStats.remainingPositions,
-      root,
+      prompts,
+      store,
       goToMove,
       setPracticePath,
       setInvisible,
@@ -522,7 +519,9 @@ function PracticePanel() {
 
                 {practiceState.phase === "waiting" && (
                   <Paper p="sm" withBorder>
-                    {practiceState.currentFen && currentFen !== practiceState.currentFen ? (
+                    {practiceState.currentFen &&
+                    (currentFen !== practiceState.currentFen ||
+                      currentAnswer !== practiceState.answer) ? (
                       <Stack gap="xs" align="center">
                         <Text ta="center" fz="sm" c="dimmed">
                           {t("Board.Practice.NotOnPosition")}
@@ -532,8 +531,13 @@ function PracticePanel() {
                           size="xs"
                           leftSection={<IconArrowBack size={14} />}
                           onClick={() => {
-                            goToMove(findFen(practiceState.currentFen!, root));
-                            setInvisible(true);
+                            const { currentFen, answer } = practiceState;
+                            const path =
+                              currentFen && answer && practicePath(prompts, currentFen, answer);
+                            if (path) {
+                              goToMove(path);
+                              setInvisible(true);
+                            }
                           }}
                         >
                           {t("Board.Practice.GoBackToPosition")}
@@ -637,8 +641,7 @@ function PracticePanel() {
         opened={resetModal}
         onClose={toggleResetModal}
         onConfirm={() => {
-          const cards = buildFromTree(root, headers.orientation || "white", headers.start || []);
-          setDeck({ positions: cards, logs: [] });
+          setDeck(syncDeck({ positions: [], logs: [] }, prompts).deck);
           setPracticeState({ phase: "idle" });
           setPracticePath(null);
           setInvisible(false);
@@ -657,9 +660,16 @@ function PracticePanel() {
         confirmLabel={t("Common.Reset")}
       />
       {positionsOpen && (
-        <PositionsModal open={positionsOpen} setOpen={setPositionsOpen} deck={deck} />
+        <PositionsModal
+          open={positionsOpen}
+          setOpen={setPositionsOpen}
+          deck={deck}
+          prompts={prompts}
+        />
       )}
-      <LogsModal open={logsOpen} setOpen={setLogsOpen} logs={deck.logs} />
+      {logsOpen && (
+        <LogsModal open={logsOpen} setOpen={setLogsOpen} logs={deck.logs} prompts={prompts} />
+      )}
     </>
   );
 }
@@ -781,10 +791,12 @@ function PositionsModal({
   open,
   setOpen,
   deck,
+  prompts,
 }: {
   open: boolean;
   setOpen: (open: boolean) => void;
   deck: PracticeData;
+  prompts: ReturnType<typeof findPracticePositions>;
 }) {
   const { t } = useTranslation();
 
@@ -801,10 +813,10 @@ function PositionsModal({
       {deck.positions.length === 0 && <Text>{t("Board.Practice.NoPositionsYet")}</Text>}
       <SimpleGrid cols={2}>
         {deck.positions.map((c) => {
-          const position = findFen(c.fen, root);
+          const position = practicePath(prompts, c.fen, c.answer) ?? rootPath;
           const node = getNodeAtPath(root, position);
           return (
-            <Card key={c.fen}>
+            <Card key={`${c.fen}:${c.answer}`}>
               <Text>
                 {Math.floor(node.halfMoves / 2) + 1}
                 {node.halfMoves % 2 === 0 ? ". " : "... "}
@@ -854,14 +866,17 @@ function LogsModal({
   open,
   setOpen,
   logs,
+  prompts,
 }: {
   open: boolean;
   setOpen: (open: boolean) => void;
   logs: PracticeData["logs"];
+  prompts: ReturnType<typeof findPracticePositions>;
 }) {
   const { t } = useTranslation();
   const store = useContext(TreeStateContext)!;
   const root = useStore(store, (s) => s.root);
+  const repertoire = useStore(store, (s) => indexRepertoire(s.root));
   const goToMove = useStore(store, (s) => s.goToMove);
   return (
     <Modal
@@ -872,12 +887,17 @@ function LogsModal({
     >
       <SimpleGrid cols={2}>
         {logs.length === 0 && <Text>{t("Board.Practice.NoLogsYet")}</Text>}
-        {logs.map((log) => {
-          const position = findFen(log.fen, root);
+        {logs.map((log, index) => {
+          const key = repertoire.keysByFen.get(log.fen) ?? repertoirePositionKey(log.fen);
+          const position =
+            (log.answer ? practicePath(prompts, log.fen, log.answer) : undefined) ??
+            repertoire.pathsByFen.get(log.fen) ??
+            (key ? repertoire.positions.get(key)?.path : undefined) ??
+            rootPath;
           const node = getNodeAtPath(root, position);
 
           return (
-            <Card key={log.fen}>
+            <Card key={index}>
               <Text>
                 {Math.floor(node.halfMoves / 2) + 1}
                 {node.halfMoves % 2 === 0 ? ". " : "... "}

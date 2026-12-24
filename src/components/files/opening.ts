@@ -3,7 +3,7 @@ import { type Card, createEmptyCard, fsrs, type Grade, generatorParameters } fro
 import { z } from "zod";
 import type { PracticeData } from "@/state/atoms";
 import { isPrefix } from "@/utils/misc";
-import { type TreeNode, treeIterator } from "@/utils/treeReducer";
+import { type RepertoireIndex, repertoirePositionKey } from "@/utils/repertoireIndex";
 
 const params = generatorParameters({ enable_fuzz: true });
 
@@ -21,30 +21,41 @@ export type Position = {
     card: Card;
 };
 
-export function buildFromTree(tree: TreeNode, color: "white" | "black", start: number[]) {
-    const cards: Position[] = [];
-    const iterator = treeIterator(tree);
-    for (const item of iterator) {
-        if (
-            item.node.children.length === 0 ||
-            isPrefix(item.position, start) ||
-            !item.node.children[0].san ||
-            cards.find((c) => c.fen === item.node.fen)
-        ) {
-            continue;
-        }
-        if (
-            (color === "white" && item.node.halfMoves % 2 === 0) ||
-            (color === "black" && item.node.halfMoves % 2 === 1)
-        ) {
-            cards.push({
-                fen: item.node.fen,
-                answer: item.node.children[0].san,
-                card: createEmptyCard(),
-            });
-        }
+export const practiceKey = (position: string, answer: string) => `${position}:${answer}`;
+
+function storedPracticeKey({ fen, answer }: Pick<Position, "fen" | "answer">) {
+    const position = repertoirePositionKey(fen);
+    return position ? practiceKey(position, answer) : undefined;
+}
+
+export function findPracticePositions(
+    repertoire: RepertoireIndex,
+    color: "white" | "black",
+    start: number[],
+) {
+    const prompts = new Map<string, { fen: string; answer: string; path: number[] }>();
+    for (const { key, fen, answer, path } of repertoire.responses) {
+        if (isPrefix(path, start) || repertoire.positions.get(key)?.turn !== color) continue;
+        const id = practiceKey(key, answer);
+        if (!prompts.has(id)) prompts.set(id, { fen, answer, path });
     }
-    return cards;
+    return prompts;
+}
+
+type PracticePositions = ReturnType<typeof findPracticePositions>;
+
+export function practicePath(prompts: PracticePositions, fen: string, answer: string) {
+    const key = storedPracticeKey({ fen, answer });
+    return key ? prompts.get(key)?.path : undefined;
+}
+
+export function indexPracticeCards(positions: Position[]) {
+    const indices = new Map<string, number>();
+    for (const [index, card] of positions.entries()) {
+        const key = storedPracticeKey(card);
+        if (key && !indices.has(key)) indices.set(key, index);
+    }
+    return indices;
 }
 
 type Stats = {
@@ -105,44 +116,70 @@ export function updateCardPerformance(
     const { card: newCard, log } = schedulingCards[grade];
 
     setPositions((data) => {
-        data.positions[i].card = newCard;
-        data.logs.push({ ...log, fen: data.positions[i].fen });
+        const position = data.positions[i];
+        position.card = newCard;
+        data.logs.push({ ...log, fen: position.fen, answer: position.answer });
         return {
-            positions: data.positions,
-            logs: data.logs,
+            ...data,
         };
     });
 }
 
-export function syncDeck(
-    existing: Position[],
-    tree: TreeNode,
-    color: "white" | "black",
-    start: number[],
-): { positions: Position[]; added: number; removed: number } {
-    const freshPositions = buildFromTree(tree, color, start);
-
-    const existingByFen = new Map<string, Position>();
-    for (const pos of existing) {
-        existingByFen.set(pos.fen, pos);
-    }
-
-    let added = 0;
-    const merged: Position[] = [];
-    for (const pos of freshPositions) {
-        const prev = existingByFen.get(pos.fen);
-        if (prev) {
-            merged.push({ ...prev, answer: pos.answer });
-        } else {
-            merged.push(pos);
-            added++;
+function latestCards(cards: Position[]) {
+    const byKey = new Map<string, Position>();
+    const lastReview = ({ card }: Position) => +new Date(card.last_review ?? 0) || 0;
+    for (const card of cards) {
+        const key = storedPracticeKey(card);
+        if (!key) continue;
+        const previous = byKey.get(key);
+        if (
+            !previous ||
+            lastReview(card) > lastReview(previous) ||
+            (lastReview(card) === lastReview(previous) && card.card.reps > previous.card.reps)
+        ) {
+            byKey.set(key, card);
         }
     }
+    return byKey;
+}
 
-    const freshFens = new Set(freshPositions.map((p) => p.fen));
-    const removed = existing.filter((p) => !freshFens.has(p.fen)).length;
+export function syncDeck(existing: PracticeData, prompts: PracticePositions) {
+    const archive = existing.archivedPositions ?? [];
+    const activeCards = latestCards(existing.positions);
+    const archivedCards = latestCards(archive);
+    const selected = new Set<Position>();
+    const positions: Position[] = [];
+    let added = 0;
+    let removed = existing.positions.length;
 
-    return { positions: merged, added, removed };
+    for (const [key, { fen, answer }] of prompts) {
+        const active = activeCards.get(key);
+        const previous = active ?? archivedCards.get(key);
+        if (active) removed--;
+        else added++;
+        if (previous) selected.add(previous);
+        positions.push(
+            previous?.fen === fen
+                ? previous
+                : { fen, answer, card: previous?.card ?? createEmptyCard() },
+        );
+    }
+
+    // A duplicate or deleted line can still have a distinct reviewed FSRS state worth retaining.
+    // Keep legacy logs verbatim; use the latest active card, or recover an archived card when a
+    // previously removed reply returns.
+    const archivedPositions = [...archive, ...existing.positions].filter(
+        (entry) => !selected.has(entry) && (entry.card.reps > 0 || entry.card.last_review != null),
+    );
+    if (
+        positions.length === existing.positions.length &&
+        positions.every((entry, index) => entry === existing.positions[index]) &&
+        archivedPositions.length === archive.length &&
+        archivedPositions.every((entry, index) => entry === archive[index])
+    ) {
+        return { deck: existing, added, removed };
+    }
+    return { deck: { ...existing, positions, archivedPositions }, added, removed };
 }
 
 export function getNextReviewTimes(card: Card): Record<Grade, Date> {

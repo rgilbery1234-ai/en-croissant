@@ -23,15 +23,7 @@ import {
   IconPlayerPlay,
 } from "@tabler/icons-react";
 import { useAtomValue } from "jotai";
-import {
-  useCallback,
-  useContext,
-  useEffect,
-  useEffectEvent,
-  useId,
-  useMemo,
-  useState,
-} from "react";
+import { useCallback, useContext, useEffect, useId, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useStore } from "zustand";
 import { TreeStateContext } from "@/components/common/TreeStateContext";
@@ -44,12 +36,12 @@ import { roundKeepSum } from "@/utils/format";
 import { isPrefix } from "@/utils/misc";
 import {
   computeTreeCoverage,
-  findBiggestGap,
-  findNextGap,
   getStats,
   type PositionMove,
+  type RepertoireCoverage,
 } from "@/utils/repertoire";
-import { getNodeAtPath, getTreeStructureHash, type TreeNode } from "@/utils/treeReducer";
+import { indexRepertoire, repertoireMovesAt } from "@/utils/repertoireIndex";
+import { getNodeAtPath, type TreeNode } from "@/utils/treeReducer";
 import classes from "./RepertoireInfo.module.css";
 
 function formatMoveNotation(halfMoves: number, san: string): string {
@@ -57,6 +49,8 @@ function formatMoveNotation(halfMoves: number, san: string): string {
   const isWhite = halfMoves % 2 === 1;
   return `${moveNum}${isWhite ? "." : "..."} ${san}`;
 }
+
+const rootPath: number[] = [];
 
 function RepertoireInfo() {
   const { t } = useTranslation();
@@ -78,7 +72,10 @@ function RepertoireInfo() {
 
   const stats = useStore(store, getStats);
 
-  const rootStructureHash = useMemo(() => getTreeStructureHash(root), [root]);
+  const index = useStore(store, (state) => indexRepertoire(state.root));
+  const currentKey = index.keysByFen.get(currentNode.fen);
+  const currentPosition = currentKey ? index.positions.get(currentKey) : undefined;
+  const searchFen = currentPosition?.fen ?? currentNode.fen;
 
   const searchId = useId();
   const positionTab = `${searchId}:build-position`;
@@ -89,13 +86,13 @@ function RepertoireInfo() {
         ? {
             path: referenceDb,
             type: "exact",
-            fen: currentNode.fen,
+            fen: searchFen,
             color: "white",
             player: null,
             result: "any",
           }
         : null,
-    [currentNode.fen, referenceDb],
+    [searchFen, referenceDb],
   );
   const positionSearch = useLocalPositionSearch(options, positionTab, false, "learn");
   const rawOpenings = useMemo(
@@ -105,51 +102,40 @@ function RepertoireInfo() {
 
   useOpeningPrefetch(options, rawOpenings, `${searchId}:build-prefetch`);
 
-  const [coverageMap, setCoverageMap] = useState<Map<string, number>>(new Map());
-  const [gamesMap, setGamesMap] = useState<Map<string, number>>(new Map());
-  const [missingGamesMap, setMissingGamesMap] = useState<Map<string, number>>(new Map());
+  const [coverage, setCoverage] = useState<RepertoireCoverage>();
   const [coverageLoading, setCoverageLoading] = useState(false);
   const [coverageError, setCoverageError] = useState<string>();
   const [coverageAttempt, setCoverageAttempt] = useState(0);
 
-  const startPath = headers.start || [];
-  const startPathKey = startPath.join(",");
-  const hasStart = headers.start != null && headers.start.length > 0;
+  const startPath = headers.start ?? rootPath;
+  const startKey = index.keysByFen.get(getNodeAtPath(root, startPath).fen);
+  const hasStart = startPath.length > 0;
   const isBeforeStart =
     hasStart && position.length < startPath.length && isPrefix(position, startPath);
   const isEmptyTree = root.children.length === 0;
 
-  const computeCoverage = useEffectEvent((file: string, signal: AbortSignal) =>
-    computeTreeCoverage(root, orientation, file, minGames, startPath, { tab: coverageTab, signal }),
-  );
-
   useEffect(() => {
-    if (!referenceDb) {
-      setCoverageMap(new Map());
-      setGamesMap(new Map());
-      setMissingGamesMap(new Map());
+    setCoverage(undefined);
+    setCoverageError(undefined);
+    if (!referenceDb || !startKey) {
       setCoverageLoading(false);
-      setCoverageError(undefined);
       return;
     }
     const controller = new AbortController();
     setCoverageLoading(true);
-    setCoverageError(undefined);
     // Prioritize the visible board position when both operations start together.
     const start = setTimeout(() => {
-      computeCoverage(referenceDb, controller.signal).then(
+      computeTreeCoverage(index, startKey, orientation, referenceDb, minGames, {
+        tab: coverageTab,
+        signal: controller.signal,
+      }).then(
         (result) => {
           if (controller.signal.aborted) return;
-          setCoverageMap(result.coverageMap);
-          setGamesMap(result.gamesMap);
-          setMissingGamesMap(result.missingGamesMap);
+          setCoverage(result);
           setCoverageLoading(false);
         },
         (cause: unknown) => {
           if (controller.signal.aborted) return;
-          setCoverageMap(new Map());
-          setGamesMap(new Map());
-          setMissingGamesMap(new Map());
           setCoverageError(cause instanceof Error ? cause.message : String(cause));
           setCoverageLoading(false);
         },
@@ -159,98 +145,71 @@ function RepertoireInfo() {
       clearTimeout(start);
       controller.abort();
     };
-  }, [rootStructureHash, orientation, referenceDb, startPathKey, minGames, coverageAttempt]);
+  }, [index, orientation, referenceDb, startKey, minGames, coverageAttempt, coverageTab]);
 
   function retry() {
     positionSearch.retry();
     setCoverageAttempt((previous) => previous + 1);
   }
 
-  const positionMoves = useMemo(() => {
-    const total = rawOpenings.reduce((acc, op) => acc + op.white + op.black + op.draw, 0);
-
+  const savedMoves = useMemo(
+    () => repertoireMovesAt(index, currentNode, position),
+    [index, currentNode, position],
+  );
+  const { positionMoves, responses } = useMemo(() => {
+    const total = rawOpenings.reduce(
+      (sum, opening) => sum + opening.white + opening.black + opening.draw,
+      0,
+    );
     const fromDb: PositionMove[] = rawOpenings
-      .map((op) => {
-        const games = op.white + op.black + op.draw;
-        const childIndex = currentNode.children.findIndex((c) => c.san === op.move);
-        const inRepertoire = childIndex !== -1;
-        const coveragePath = [...position, childIndex].join(",");
-        const coverage = inRepertoire ? (coverageMap.get(coveragePath) ?? 0) : 0;
-
+      .map((opening) => {
+        const games = opening.white + opening.black + opening.draw;
         return {
-          san: op.move,
+          san: opening.move,
           games,
-          totalGames: total,
           frequency: total > 0 ? games / total : 0,
-          white: games > 0 ? op.white / games : 0,
-          draw: games > 0 ? op.draw / games : 0,
-          black: games > 0 ? op.black / games : 0,
-          inRepertoire,
-          coverage,
-          childIndex,
+          white: games > 0 ? opening.white / games : 0,
+          draw: games > 0 ? opening.draw / games : 0,
+          black: games > 0 ? opening.black / games : 0,
+          coverage: 0,
         };
       })
       .sort((a, b) => b.frequency - a.frequency);
+    const bySan = new Map(fromDb.map((move) => [move.san, move]));
+    const responses: PositionMove[] = [];
+    for (const [san, saved] of savedMoves) {
+      let row = bySan.get(san);
+      if (!row) {
+        row = { san, games: 0, frequency: 0, white: 0, draw: 0, black: 0, coverage: 0 };
+        bySan.set(san, row);
+      }
+      row.savedPath = [...saved.parentPath, saved.childIndex];
+      row.coverage = coverage?.coverage.get(saved.target) ?? 0;
+      responses.push(row);
+    }
+    return { positionMoves: [...bySan.values()], responses };
+  }, [rawOpenings, savedMoves, coverage]);
 
-    // Include repertoire children not found in the DB
-    const dbSans = new Set(rawOpenings.map((op) => op.move));
-    const fromTree: PositionMove[] = currentNode.children
-      .map((child, idx) => ({ child, idx }))
-      .filter(
-        (entry): entry is { child: TreeNode & { san: string }; idx: number } =>
-          entry.child.san !== null && !dbSans.has(entry.child.san),
-      )
-      .map(({ child, idx }) => {
-        const coveragePath = [...position, idx].join(",");
-        return {
-          san: child.san,
-          games: 0,
-          totalGames: total,
-          frequency: 0,
-          white: 0,
-          draw: 0,
-          black: 0,
-          inRepertoire: true,
-          coverage: coverageMap.get(coveragePath) ?? 0,
-          childIndex: idx,
-        };
-      });
-
-    return [...fromDb, ...fromTree];
-  }, [rawOpenings, currentNode.children, position, coverageMap]);
-
-  const isUserTurn =
-    orientation === "white" ? currentNode.halfMoves % 2 === 0 : currentNode.halfMoves % 2 === 1;
+  const isUserTurn = currentPosition?.turn === orientation;
 
   const handleMoveClick = useCallback(
     (move: PositionMove) => {
-      if (move.inRepertoire) {
-        goToMove([...position, move.childIndex]);
+      if (move.savedPath) {
+        goToMove(move.savedPath);
       } else {
         makeMove({ payload: move.san });
       }
     },
-    [position, goToMove, makeMove],
+    [goToMove, makeMove],
   );
 
-  const nextGap = useMemo(
-    () => findNextGap(root, position, orientation, coverageMap, gamesMap, minGames),
-    [root, position, orientation, coverageMap, gamesMap, minGames],
-  );
-
-  const biggestGap = useMemo(
-    () =>
-      findBiggestGap(
-        root,
-        orientation,
-        coverageMap,
-        gamesMap,
-        missingGamesMap,
-        minGames,
-        startPath,
-      ),
-    [root, orientation, coverageMap, gamesMap, missingGamesMap, startPath, minGames],
-  );
+  const nextKey = currentKey
+    ? coverage?.nearest.get(currentKey)?.find((key) => key !== currentKey)
+    : undefined;
+  const nextGap = nextKey ? (index.positions.get(nextKey)?.path ?? null) : null;
+  const biggestGap = coverage?.biggest
+    ? (index.positions.get(coverage.biggest)?.path ?? null)
+    : null;
 
   if (!currentTab) return null;
 
@@ -380,11 +339,10 @@ function RepertoireInfo() {
           <MovesView
             isUserTurn={isUserTurn}
             currentNode={currentNode}
-            position={position}
+            responses={responses}
             positionMoves={positionMoves}
-            coverageMap={coverageMap}
             coverageLoading={coverageLoading}
-            coverageFailed={Boolean(coverageError)}
+            fullyCovered={currentKey !== undefined && coverage?.coverage.get(currentKey) === 1}
             root={root}
             nextGap={nextGap}
             biggestGap={biggestGap}
@@ -426,11 +384,10 @@ function TreeStatsBar({
 function MovesView({
   isUserTurn,
   currentNode,
-  position,
+  responses,
   positionMoves,
-  coverageMap,
   coverageLoading,
-  coverageFailed,
+  fullyCovered,
   root,
   nextGap,
   biggestGap,
@@ -441,11 +398,10 @@ function MovesView({
 }: {
   isUserTurn: boolean;
   currentNode: TreeNode;
-  position: number[];
+  responses: PositionMove[];
   positionMoves: PositionMove[];
-  coverageMap: Map<string, number>;
   coverageLoading: boolean;
-  coverageFailed: boolean;
+  fullyCovered: boolean;
   root: TreeNode;
   nextGap: number[] | null;
   biggestGap: number[] | null;
@@ -454,28 +410,8 @@ function MovesView({
   t: ReturnType<typeof useTranslation>["t"];
   minGames: number;
 }) {
-  const hasResponses = currentNode.children.length > 0;
+  const hasResponses = responses.length > 0;
   const [showRare, setShowRare] = useState(false);
-
-  const responsesWithStats = useMemo(() => {
-    if (!isUserTurn || !hasResponses) return [];
-    return currentNode.children.map((child, idx) => {
-      const dbEntry = positionMoves.find((pm) => pm.san === child.san);
-      const coveragePath = [...position, idx].join(",");
-      const coverage = coverageMap.get(coveragePath) ?? 0;
-      return {
-        san: child.san || "",
-        halfMoves: child.halfMoves,
-        dbGames: dbEntry?.games ?? 0,
-        dbFrequency: dbEntry?.frequency ?? 0,
-        white: dbEntry?.white ?? 0,
-        draw: dbEntry?.draw ?? 0,
-        black: dbEntry?.black ?? 0,
-        coverage,
-        childPath: [...position, idx],
-      };
-    });
-  }, [isUserTurn, hasResponses, currentNode.children, positionMoves, position, coverageMap]);
 
   const relevantMoves = useMemo(
     () => (isUserTurn ? [] : positionMoves.filter((m) => m.games >= minGames)),
@@ -580,23 +516,12 @@ function MovesView({
 
           {isUserTurn &&
             hasResponses &&
-            responsesWithStats.map((response) => (
+            responses.map((response) => (
               <MoveRow
                 key={response.san}
-                move={{
-                  san: response.san,
-                  games: response.dbGames,
-                  totalGames: 0,
-                  frequency: response.dbFrequency,
-                  white: response.white,
-                  draw: response.draw,
-                  black: response.black,
-                  inRepertoire: true,
-                  coverage: response.coverage,
-                  childIndex: 0,
-                }}
-                halfMoves={response.halfMoves}
-                onClick={() => goToMove(response.childPath)}
+                move={response}
+                halfMoves={currentNode.halfMoves + 1}
+                onClick={() => onMoveClick(response)}
                 dimmed={false}
                 showCoverage
                 minGames={minGames}
@@ -701,7 +626,7 @@ function MovesView({
               </>
             )}
 
-            {!coverageFailed &&
+            {fullyCovered &&
               !nextGap &&
               !biggestGap &&
               (isUserTurn ? hasResponses : positionMoves.length > 0) && (
@@ -771,7 +696,7 @@ function MoveRow({
           <Text fw={700} fz="sm">
             {notation}
           </Text>
-          {move.inRepertoire && (
+          {move.savedPath && (
             <ThemeIcon size="xs" color="green" variant="transparent">
               <IconCheck size={12} />
             </ThemeIcon>
@@ -808,7 +733,7 @@ function MoveRow({
                 </Tooltip>
               ) : (
                 <Progress
-                  value={move.inRepertoire ? Math.max(move.coverage * 100, 3) : 0}
+                  value={move.savedPath ? Math.max(move.coverage * 100, 3) : 0}
                   color={coverageColor}
                   size="sm"
                   radius="xl"

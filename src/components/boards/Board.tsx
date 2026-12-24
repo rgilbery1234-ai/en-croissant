@@ -54,7 +54,7 @@ import { getTabFile, getTabGameNumber } from "@/utils/tabs";
 import ShowMaterial from "../common/ShowMaterial";
 import { TreeStateContext } from "../common/TreeStateContext";
 import FideInfo from "../databases/FideInfo";
-import { updateCardPerformance } from "../files/opening";
+import { indexPracticeCards, practiceKey, updateCardPerformance } from "../files/opening";
 import { arrowColors } from "../panels/analysis/BestMoves";
 import AnnotationHint from "./AnnotationHint";
 import { BoardBar } from "./BoardBar";
@@ -174,16 +174,23 @@ function Board({
   const [sessionStats, setSessionStats] = useAtom(practiceSessionStatsAtom);
   const cardStartTime = useAtomValue(practiceCardStartTimeAtom);
 
+  const practiceCards = useMemo(
+    () => (practicing ? indexPracticeCards(deck.positions) : undefined),
+    [practicing, deck.positions],
+  );
+  const answer = currentNode.children[0]?.san;
+  const practiceCardIndex =
+    practiceCards && pos && answer
+      ? practiceCards.get(practiceKey(makeFen(pos.toSetup(), { epd: true }), answer))
+      : undefined;
+
   async function makeMove(move: NormalMove) {
     if (!pos) return;
     const san = makeSan(pos, move);
     if (practicing) {
-      const c = deck.positions.find((c) => c.fen === currentNode.fen);
-      if (!c) {
-        return;
-      }
-
-      const i = deck.positions.indexOf(c);
+      if (practiceCardIndex === undefined) return;
+      const i = practiceCardIndex;
+      const c = deck.positions[i];
       const timeTaken = Date.now() - cardStartTime;
 
       if (san !== c.answer) {
@@ -192,7 +199,7 @@ function Board({
         }
         setPracticeState({
           phase: "incorrect",
-          currentFen: c.fen,
+          currentFen: currentNode.fen,
           answer: c.answer,
           playedMove: san,
           positionIndex: i,
@@ -217,7 +224,7 @@ function Board({
         setPendingMove(null);
         setPracticeState({
           phase: "correct",
-          currentFen: c.fen,
+          currentFen: currentNode.fen,
           answer: c.answer,
           positionIndex: i,
           timeTaken,
@@ -322,7 +329,7 @@ function Board({
     !!headers.white_time_control ||
     !!headers.black_time_control;
 
-  const practiceLock = !!practicing && !deck.positions.find((c) => c.fen === currentNode.fen);
+  const practiceLock = !!practicing && practiceCardIndex === undefined;
 
   const movableColor: "white" | "black" | "both" | undefined = useMemo(() => {
     return practiceLock
