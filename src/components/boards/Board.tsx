@@ -50,6 +50,7 @@ import classes from "@/styles/Chessboard.module.css";
 import { ANNOTATION_INFO, isBasicAnnotation } from "@/utils/annotation";
 import { getVariationLine } from "@/utils/chess";
 import { chessopsError, forceEnPassant, positionFromFen } from "@/utils/chessops";
+import type { LineBoard } from "@/features/lineTraining/useLineTraining";
 import { getTabFile, getTabGameNumber } from "@/utils/tabs";
 import ShowMaterial from "../common/ShowMaterial";
 import { TreeStateContext } from "../common/TreeStateContext";
@@ -76,6 +77,7 @@ interface ChessboardProps {
   boardRef: React.MutableRefObject<HTMLDivElement | null>;
   whiteTime?: number;
   blackTime?: number;
+  lineBoard?: LineBoard | null;
   practicing?: boolean;
   selectedPiece?: Piece | null;
   onMove?: (uci: string) => void;
@@ -92,6 +94,7 @@ function Board({
   whiteTime,
   blackTime,
   practicing,
+  lineBoard,
   selectedPiece,
   onMove,
   cgRef,
@@ -108,7 +111,8 @@ function Board({
     useShallow((s) => getVariationLine(s.root, s.position)),
   );
   const headers = useStore(store, (s) => s.headers);
-  const currentNode = useStore(store, (s) => s.currentNode());
+  const studyNode = useStore(store, (s) => s.currentNode());
+  const currentNode = lineBoard?.node ?? studyNode;
 
   const arrows = useAtomValue(
     bestMovesFamily({
@@ -158,7 +162,9 @@ function Board({
     });
 
   const keyMap = useAtomValue(keyMapAtom);
-  useHotkeys(keyMap.SWAP_ORIENTATION.keys, () => toggleOrientation());
+  useHotkeys(keyMap.SWAP_ORIENTATION.keys, () => {
+    if (!lineBoard) toggleOrientation();
+  });
   const currentTab = useAtomValue(currentTabAtom);
   const tabFile = getTabFile(currentTab);
   const [evalOpen, setEvalOpen] = useAtom(currentEvalOpenAtom);
@@ -187,6 +193,11 @@ function Board({
   async function makeMove(move: NormalMove) {
     if (!pos) return;
     const san = makeSan(pos, move);
+    if (lineBoard) {
+      setPendingMove(null);
+      if (lineBoard.unlocked) lineBoard.play(san);
+      return;
+    }
     if (practicing) {
       if (practiceCardIndex === undefined) return;
       const i = practiceCardIndex;
@@ -244,7 +255,7 @@ function Board({
   }
 
   let shapes: DrawShape[] = [];
-  if (showArrows && evalOpen && arrows.size > 0 && pos) {
+  if (!lineBoard && showArrows && evalOpen && arrows.size > 0 && pos) {
     const entries = Array.from(arrows.entries()).sort((a, b) => a[0] - b[0]);
     for (const [i, moves] of entries) {
       if (i < 4) {
@@ -298,7 +309,7 @@ function Board({
   }
 
   // Variation arrows: show all children moves when there are alternatives
-  if (showVariationArrows && currentNode.children.length > 1) {
+  if (!lineBoard && showVariationArrows && currentNode.children.length > 1) {
     for (const child of currentNode.children) {
       if (child.move) {
         const m = child.move as NormalMove;
@@ -318,7 +329,7 @@ function Board({
     }
   }
 
-  if (currentNode.shapes.length > 0) {
+  if (!lineBoard && currentNode.shapes.length > 0) {
     shapes = shapes.concat(currentNode.shapes);
   }
 
@@ -329,7 +340,9 @@ function Board({
     !!headers.white_time_control ||
     !!headers.black_time_control;
 
-  const practiceLock = !!practicing && practiceCardIndex === undefined;
+  const practiceLock = lineBoard
+    ? !lineBoard.unlocked
+    : !!practicing && practiceCardIndex === undefined;
 
   const movableColor: "white" | "black" | "both" | undefined = useMemo(() => {
     return practiceLock
@@ -352,7 +365,7 @@ function Board({
 
   const [enableBoardScroll] = useAtom(enableBoardScrollAtom);
   const [snapArrows] = useAtom(snapArrowsAtom);
-  const showComments = useAtomValue(currentShowCommentsAtom);
+  const showComments = useAtomValue(currentShowCommentsAtom) && !lineBoard;
   const visualAnnotation = showComments ? currentNode.annotations[0] : "";
 
   const setBoardFen = useCallback(
@@ -369,7 +382,9 @@ function Board({
     [editingMode, currentNode, setFen],
   );
 
-  useHotkeys(keyMap.TOGGLE_EVAL_BAR.keys, () => setEvalOpen((e) => !e));
+  useHotkeys(keyMap.TOGGLE_EVAL_BAR.keys, () => {
+    if (!lineBoard) setEvalOpen((e) => !e);
+  });
 
   const square = match(currentNode)
     .with({ san: "O-O" }, ({ halfMoves }) => parseSquare(halfMoves % 2 === 1 ? "g1" : "g8"))
@@ -454,7 +469,7 @@ function Board({
                 width: 25,
               }}
             >
-              {!evalOpen && (
+              {!lineBoard && !evalOpen && (
                 <Center h="100%" w="100%">
                   <ActionIcon
                     size="1rem"
@@ -468,7 +483,9 @@ function Board({
                   </ActionIcon>
                 </Center>
               )}
-              {evalOpen && <EvalBar score={currentNode.score || null} orientation={orientation} />}
+              {!lineBoard && evalOpen && (
+                <EvalBar score={currentNode.score || null} orientation={orientation} />
+              )}
             </Box>
             <Box
               style={
@@ -482,10 +499,10 @@ function Board({
               className={classes.chessboard}
               ref={boardRef}
               onClick={() => {
-                eraseDrawablesOnClick && clearShapes();
+                if (!lineBoard && eraseDrawablesOnClick) clearShapes();
               }}
               onWheel={(e) => {
-                if (enableBoardScroll) {
+                if (!lineBoard && enableBoardScroll) {
                   if (e.deltaY > 0) {
                     goToNext();
                   } else {
@@ -586,8 +603,8 @@ function Board({
                   deleteOnDropOff: editingMode,
                 }}
                 drawable={{
-                  enabled: true,
-                  visible: true,
+                  enabled: !lineBoard,
+                  visible: !lineBoard,
                   defaultSnapToValidMove: snapArrows,
                   autoShapes: shapes,
                   brushes: {
@@ -599,7 +616,7 @@ function Board({
                     },
                   } as unknown as DrawBrushes,
                   onChange: (shapes) => {
-                    setShapes(shapes);
+                    if (!lineBoard) setShapes(shapes);
                   },
                 }}
               />
@@ -623,7 +640,7 @@ function Board({
               </Text>
             )}
 
-            {moveInput && <MoveInput currentNode={currentNode} />}
+            {moveInput && <MoveInput currentNode={currentNode} lineBoard={lineBoard} />}
 
             <ShowMaterial fen={currentNode.fen} color={orientation} mode={materialDisplay} />
             {hasClock && (

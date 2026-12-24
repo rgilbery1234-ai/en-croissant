@@ -201,7 +201,7 @@ try {
   socket = await connect(target.webSocketDebuggerUrl);
   await until(() => evaluate(socket, "Boolean(window.__TAURI_INTERNALS__?.invoke)"), "Tauri IPC");
   report.version = await invoke(socket, "plugin:app|version", {});
-  assert.equal(report.version, "0.16.7");
+  assert.equal(report.version, process.argv[3] ?? "0.16.7");
   const documents = await until(() => readLocal("document-dir"), "repertoire directory");
   const referenceDir = join(process.env.APPDATA, "io.github.rgilbery1234.chessora", "db");
   mkdirSync(referenceDir, { recursive: true });
@@ -250,6 +250,28 @@ try {
     cards: before.positions.length,
     boardAndPgnPassed: true,
   };
+
+  if (report.version === "0.16.8") {
+    const { testLineTraining } = await import("./test-line-training-windows.mjs");
+    await testLineTraining({
+      socket,
+      js,
+      wait,
+      top,
+      click,
+      clickText,
+      boardAt,
+      readLocal,
+      report,
+      output,
+      largeFile,
+      large,
+      documents,
+      openRepertoire,
+      fen,
+      pieces,
+    });
+  }
 
   const whiteSource =
     '[Event "White coverage"]\n[Start "[1,0,0,0]"]\n\n' +
@@ -365,6 +387,10 @@ try {
   };
 } catch (error) {
   report.error = error.stack;
+  if (socket) {
+    const snapshot = await webViewCommand(socket, "Page.captureScreenshot").catch(() => null);
+    if (snapshot) writeFileSync(join(output, "failure.png"), Buffer.from(snapshot.data, "base64"));
+  }
   report.interface = await evaluate(socket, "document.body.innerText.slice(-3000)").catch(
     () => null,
   );

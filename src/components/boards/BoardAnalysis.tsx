@@ -27,7 +27,9 @@ import {
 } from "@/state/atoms";
 import { keyMapAtom } from "@/state/keybinds";
 import { defaultPGN } from "@/utils/chess";
-import { getTabFile, saveToFile } from "@/utils/tabs";
+import { useLineTraining } from "@/features/lineTraining/useLineTraining";
+import { LineNotation } from "@/features/lineTraining/LinePanels";
+import { getTabFile, getTabGameNumber, saveToFile } from "@/utils/tabs";
 import DetachedEval from "../common/DetachedEval";
 import GameNotation from "../common/GameNotation";
 import MoveControls from "../common/MoveControls";
@@ -121,7 +123,12 @@ function BoardAnalysis() {
   const isRepertoire = tabFile?.metadata.type === "repertoire";
   const practicing = currentTabSelected === "practice" && practiceTabSelected === "train";
   const practiceState = useAtomValue(practiceStateAtom);
-  const isPracticeRating = practicing && practiceState.phase === "correct";
+  const trainer = useLineTraining(
+    !!isRepertoire && practicing && !editingMode && practiceState.phase === "idle",
+    tabFile?.path ?? "",
+    getTabGameNumber(currentTab),
+  );
+  const isPracticeRating = !!trainer.session || (practicing && practiceState.phase === "correct");
 
   const setPracticePath = useStore(store, (s) => s.setPracticePath);
   useEffect(() => {
@@ -131,8 +138,8 @@ function BoardAnalysis() {
   }, [practicing, setPracticePath]);
 
   useHotkeys([
-    [keyMap.SAVE_FILE.keys, () => userSaveFile()],
-    [keyMap.CLEAR_SHAPES.keys, () => clearShapes()],
+    [keyMap.SAVE_FILE.keys, () => !trainer.session && userSaveFile()],
+    [keyMap.CLEAR_SHAPES.keys, () => !trainer.session && clearShapes()],
   ]);
   useHotkeys([
     [keyMap.ANNOTATION_BRILLIANT.keys, () => !isPracticeRating && setAnnotation("!!")],
@@ -144,7 +151,7 @@ function BoardAnalysis() {
     [
       keyMap.PRACTICE_TAB.keys,
       () => {
-        isRepertoire && setCurrentTabSelected("practice");
+        if (isRepertoire) setCurrentTabSelected("practice");
       },
     ],
     [keyMap.ANALYSIS_TAB.keys, () => setCurrentTabSelected("analysis")],
@@ -171,9 +178,10 @@ function BoardAnalysis() {
 
   return (
     <>
-      <EvalListener />
+      {!trainer.session && <EvalListener />}
       <Portal target="#left" style={{ height: "100%" }}>
         <Board
+          lineBoard={trainer.board}
           practicing={practicing}
           editingMode={editingMode}
           boardRef={boardRef}
@@ -231,7 +239,7 @@ function BoardAnalysis() {
             </Tabs.List>
             {isRepertoire && (
               <Tabs.Panel value="practice" flex={1} style={{ overflowY: "hidden" }}>
-                <PracticePanel />
+                <PracticePanel trainer={trainer} />
               </Tabs.Panel>
             )}
             <Tabs.Panel value="info" flex={1} style={{ overflowY: "hidden" }}>
@@ -259,19 +267,23 @@ function BoardAnalysis() {
           />
         ) : (
           <Stack h="100%" gap="xs">
-            <DetachedEval />
-            <GameNotation
-              topBar
-              controls={
-                <BoardControls
-                  editingMode={editingMode}
-                  toggleEditingMode={toggleEditingMode}
-                  dirty={dirty}
-                  saveFile={userSaveFile}
-                />
-              }
-            />
-            <MoveControls />
+            {!trainer.session && <DetachedEval />}
+            {trainer.session || trainer.viewer ? (
+              <LineNotation trainer={trainer} />
+            ) : (
+              <GameNotation
+                topBar
+                controls={
+                  <BoardControls
+                    editingMode={editingMode}
+                    toggleEditingMode={toggleEditingMode}
+                    dirty={dirty}
+                    saveFile={userSaveFile}
+                  />
+                }
+              />
+            )}
+            {!trainer.session && <MoveControls readOnly={trainer.viewer} />}
           </Stack>
         )}
       </Portal>
