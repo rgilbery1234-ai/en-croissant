@@ -34,8 +34,26 @@ export async function testLineTraining({
     );
   async function shot(name) {
     await sleep(350);
-    const image = await webViewCommand(socket, "Page.captureScreenshot");
-    writeFileSync(join(output, name + ".png"), Buffer.from(image.data, "base64"));
+    const capture = async (suffix) => {
+      const image = await webViewCommand(socket, "Page.captureScreenshot");
+      writeFileSync(join(output, name + suffix + ".png"), Buffer.from(image.data, "base64"));
+    };
+    await capture("-compact");
+    // Retain the original window for all input. Only the second screenshot
+    // expands WebView2's viewport to show the desktop-sized practice panel.
+    await webViewCommand(socket, "Emulation.setDeviceMetricsOverride", {
+      width: 1664,
+      height: 1080,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    try {
+      await sleep(550);
+      await capture("");
+    } finally {
+      await webViewCommand(socket, "Emulation.clearDeviceMetricsOverride");
+      await sleep(400);
+    }
   }
   async function select(value) {
     await wait(
@@ -115,8 +133,10 @@ export async function testLineTraining({
   await select("sequential");
   await select("5");
   await button("Hide options");
+  await shot("00-practice");
   await button("Show all lines");
   await text("Tree notation");
+  await text("Manual only");
   await shot("01-lines");
   await button("Start Line Practice");
   await phase("user");
@@ -166,12 +186,23 @@ export async function testLineTraining({
       .filter((v, j, a) => j === 0 || v !== a[j - 1]);
   assert.deepEqual(changes(1), ["e2", "e4"]);
   assert.deepEqual(changes(2), ["e7", "e5"]);
-  assert.ok(changes(3).length > 2, "Animated opponent pawn traverses intermediate frames");
+  // The logical square changes at animation start. Sample CSS translation too,
+  // so returning to an old pixel position without changing cgKey cannot pass.
+  const checkTravel = (column, direction) => {
+    const y = changes(column).map((transform) => Number.parseFloat(transform.split(",")[1]));
+    assert.ok(y.length > 2, "Pawn traverses intermediate frames");
+    assert.ok(
+      y.slice(1).every((v, i) => (v - y[i]) * direction >= 0),
+      "Pawn never moves backwards",
+    );
+    return y.length;
+  };
   report.lineAnimation = {
     samples: samples.frames.length,
     white: changes(1),
     black: changes(2),
-    opponentTransforms: changes(3).length,
+    opponentTransforms: checkTravel(3, 1),
+    playerTransforms: checkTravel(4, -1),
     sameBoard: true,
   };
   await shot("02-practising");
@@ -204,6 +235,7 @@ export async function testLineTraining({
   await shot("03-strict");
   await button("Retry line");
   await phase("user");
+  await text("Line 1 of 2");
   await move("e4", "e5");
   await boardAt(pieces(fen(start + " e5 c5")));
   await move("a2", "a3");
@@ -245,6 +277,15 @@ export async function testLineTraining({
   await top("train");
   await select("marked");
   await text("0 unseen");
+  assert.deepEqual(await records(), reviews);
+  await button("Show all lines");
+  await clickText("[data-line-viewer] button", "Practise");
+  await phase("user");
+  await button("Tip");
+  await text("Move from e4");
+  await button("Solution");
+  await text("Play e5");
+  await button("Stop");
   assert.deepEqual(await records(), reviews);
   await click('[aria-label="Practise All Lines"]');
   await phase("user");

@@ -16,6 +16,7 @@ import {
 } from "@mantine/core";
 import { IconBook, IconRoute } from "@tabler/icons-react";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
+import classes from "./LinePanels.module.css";
 import { lineText, type Settings, status } from "./lines";
 import { loadLogs, type Review } from "./storage";
 import type { LineTraining } from "./useLineTraining";
@@ -31,28 +32,30 @@ export function LineStats({ trainer }: Props) {
   const { correct, incorrect } = session ?? stats;
   return (
     <Stack gap="xs">
-      <Group justify="space-between">
-        <Text size="xs" fw={500}>
-          Progress (lines)
-        </Text>
-        <Text size="xs" c="dimmed">
-          {completed} / {lines.length} · {progress}%
-        </Text>
-      </Group>
-      <Progress size="sm" value={progress} color="teal" />
-      <SimpleGrid cols={3} spacing="xs">
-        {(["Practiced", "Due", "Unseen"] as const).map((label, i) => (
-          <Paper key={label} withBorder px="xs" py={6}>
-            <Text fz={10} tt="uppercase" c="dimmed" fw={600}>
-              {label}
-            </Text>
-            <Text fw={700} c={["teal", "yellow", "gray"][i]}>
-              {stats[label]}
-            </Text>
-          </Paper>
-        ))}
-      </SimpleGrid>
-      <Group gap="sm" justify="space-between">
+      <Stack gap="xs" className={classes.summary}>
+        <Group justify="space-between">
+          <Text size="xs" fw={500}>
+            Progress (lines)
+          </Text>
+          <Text size="xs" c="dimmed">
+            {completed} / {lines.length} · {progress}%
+          </Text>
+        </Group>
+        <Progress size="sm" value={progress} color="teal" />
+        <SimpleGrid cols={3} spacing="xs">
+          {(["Practiced", "Due", "Unseen"] as const).map((label, i) => (
+            <Paper key={label} withBorder px="xs" py={6}>
+              <Text fz={10} tt="uppercase" c="dimmed" fw={600}>
+                {label}
+              </Text>
+              <Text fw={700} c={["teal", "yellow", "gray"][i]}>
+                {stats[label]}
+              </Text>
+            </Paper>
+          ))}
+        </SimpleGrid>
+      </Stack>
+      <Group className={classes.counts} gap="sm" justify="space-between">
         <Text size="xs" c="green">
           Correct {correct}
         </Text>
@@ -209,7 +212,7 @@ export function LineStart({ trainer }: Props) {
         </SimpleGrid>
       )}
       {error && <Alert color="red">{error}</Alert>}
-      <Group gap="xs" wrap="nowrap">
+      <Group className={classes.startRow} gap="xs" wrap="nowrap">
         <Button
           variant="light"
           color="teal"
@@ -267,12 +270,12 @@ export function LineSession({ trainer, children }: Props & { children: ReactNode
   const { run, pending, error } = session;
   const mistake = run.feedback ?? run.mistakes.at(-1);
   const failed = run.phase === "failed";
-  const number = session.correct + session.incorrect + (failed && !pending ? 0 : 1);
+  const number = session.number;
   return (
-    <Stack gap="sm" data-line-phase={run.phase}>
+    <Stack gap="sm" className={classes.session} data-line-phase={run.phase}>
       <LineStats trainer={trainer} />
-      <Paper withBorder p="sm">
-        <Stack align="center" gap="xs">
+      <Paper withBorder p="sm" className={classes.question}>
+        <Stack align="center" gap="xs" className={classes.controls}>
           <Text size="xs" c="dimmed">
             Line {number} of {session.total}
           </Text>
@@ -333,10 +336,10 @@ export function LineSession({ trainer, children }: Props & { children: ReactNode
             )}
             {failed && !pending && (
               <>
-                <Button variant="light" size="xs" onClick={trainer.retry}>
+                <Button variant="light" size="compact-xs" onClick={trainer.retry}>
                   Retry line
                 </Button>
-                <Button variant="light" size="xs" color="teal" onClick={trainer.next}>
+                <Button variant="light" size="compact-xs" color="teal" onClick={trainer.next}>
                   {session.remaining.length && number < session.total ? "Next line" : "Finish"}
                 </Button>
               </>

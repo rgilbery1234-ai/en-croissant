@@ -43,6 +43,7 @@ type Session = {
     run: Run;
     remaining: Line[];
     total: number;
+    number: number;
     correct: number;
     incorrect: number;
     streak: number;
@@ -147,15 +148,16 @@ export function useLineTraining(enabled: boolean, file: string, chapter: number)
         update({
             ...pick(pool),
             total: Math.min(pool.length, settings.limit || pool.length),
+            number: 1,
             correct: 0,
             incorrect: 0,
             streak: 0,
         });
     }
     function advance(current: Session) {
-        if (current.correct + current.incorrect >= current.total || !current.remaining.length) {
+        if (current.number >= current.total || !current.remaining.length) {
             update();
-        } else update({ ...current, ...pick(current.remaining) });
+        } else update({ ...current, ...pick(current.remaining), number: current.number + 1 });
     }
     async function persist(current: Session, result: Review) {
         const pending = { ...current, pending: result, error: undefined };
@@ -263,7 +265,6 @@ export function useLineTraining(enabled: boolean, file: string, chapter: number)
                 update({
                     ...session,
                     run: begin(session.run.line, side),
-                    total: session.total + 1,
                 });
             }
         },

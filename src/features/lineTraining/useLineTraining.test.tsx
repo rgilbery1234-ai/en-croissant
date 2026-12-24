@@ -109,3 +109,13 @@ it("keeps failed reviews retryable if persistent storage rejects the write", asy
   expect(trainer.stats.incorrect).toBe(1);
   expect(trainer.deck?.size).toBe(1);
 });
+
+it("retries the same saved line without consuming another slot", async () => {
+  const line = trainer.session!.run.line;
+  await act(async () => trainer.board!.play("d4"));
+  expect(trainer.session?.incorrect).toBe(1);
+  await act(async () => trainer.retry());
+  expect(trainer.session).toMatchObject({ number: 1, total: 1, incorrect: 1 });
+  expect(trainer.session!.run.line).toBe(line);
+  expect(trainer.session!.run.mistakes).toEqual([]);
+});

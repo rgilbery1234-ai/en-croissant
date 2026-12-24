@@ -1,0 +1,41 @@
+.train {
+  container: line-panel / size;
+  min-width: 0;
+  overflow-y: auto;
+}
+
+/* Keep the prompt and ratings in reach when the user shortens the practice pane. */
+@container line-panel (height < 395px) {
+  .session .summary {
+    display: none;
+  }
+  .session,
+  .session .controls,
+  .session .rating {
+    gap: 4px;
+  }
+  .session .question {
+    padding: 4px;
+  }
+}
+
+@container line-panel (height < 255px) {
+  .session .ratingHint {
+    display: none;
+  }
+  .session .counts {
+    gap: 4px;
+  }
+}
+
+@container line-panel (width < 345px) {
+  .startRow {
+    gap: 5px;
+  }
+  .startRow button {
+    padding-inline: 7px;
+  }
+  .startRow [data-position="left"] {
+    display: none;
+  }
+}

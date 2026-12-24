@@ -65,6 +65,7 @@ import {
 import { getTabFile, getTabGameNumber } from "@/utils/tabs";
 import { indexRepertoire, repertoirePositionKey } from "@/utils/repertoireIndex";
 import { getNodeAtPath } from "@/utils/treeReducer";
+import lineClasses from "@/features/lineTraining/LinePanels.module.css";
 import { LineSession, LineStart, LineStats } from "@/features/lineTraining/LinePanels";
 import type { LineTraining } from "@/features/lineTraining/useLineTraining";
 import RepertoireInfo from "./RepertoireInfo";
@@ -321,7 +322,7 @@ function PracticePanel({ trainer }: { trainer: LineTraining }) {
           <Tabs.Tab value="build">{t("Board.Practice.Build")}</Tabs.Tab>
         </Tabs.List>
 
-        <Tabs.Panel value="train" style={{ overflowY: "auto", minWidth: 0 }}>
+        <Tabs.Panel value="train" className={lineClasses.train}>
           <Stack p="sm" gap="xs" key={line ? "session" : "positions"}>
             {line ? (
               <LineSession trainer={trainer}>
@@ -349,7 +350,13 @@ function PracticePanel({ trainer }: { trainer: LineTraining }) {
                     onChange={(value) => trainer.selectStats(value === "Lines")}
                   />
                 )}
-                {showLineStats && <LineStats trainer={trainer} />}
+                {showLineStats && (
+                  <>
+                    <LineStats trainer={trainer} />
+                    <LineStart trainer={trainer} />
+                    <Divider />
+                  </>
+                )}
                 {stats.total === 0 && (
                   <Alert icon={<IconInfoCircle />}>
                     <Stack gap="xs">
@@ -515,7 +522,7 @@ function PracticePanel({ trainer }: { trainer: LineTraining }) {
                         <Text tt="uppercase" c="dimmed" fz={10} fw={600}>
                           Positions
                         </Text>
-                        <Group wrap="nowrap" gap="xs">
+                        <Group className={lineClasses.startRow} wrap="nowrap" gap="xs">
                           {stats.due === 0 && stats.unseen === 0 ? (
                             <Paper p="sm" withBorder flex={1}>
                               <Stack gap="xs" align="center">
@@ -678,7 +685,7 @@ function PracticePanel({ trainer }: { trainer: LineTraining }) {
                     </Group>
                   </>
                 )}
-                {idle && (
+                {idle && !showLineStats && (
                   <>
                     <Divider />
                     <LineStart trainer={trainer} />
@@ -750,8 +757,8 @@ function QualityRatingPanel({
   const reviewTimes = times ?? (card ? getNextReviewTimes(card) : null);
 
   return (
-    <Paper p="sm" withBorder w="100%">
-      <Stack gap="sm" align="center">
+    <Paper p={times ? 0 : "sm"} withBorder={!times} w="100%">
+      <Stack className={lineClasses.rating} gap="sm" align="center">
         <Group gap="xs">
           <ThemeIcon size="md" color="green" variant="light" radius="xl">
             <IconCheck size={16} />
@@ -765,7 +772,7 @@ function QualityRatingPanel({
             </Text>
           )}
         </Group>
-        <Text fz="sm" c="dimmed">
+        <Text fz="sm" c="dimmed" className={lineClasses.ratingHint}>
           {t("Board.Practice.HowDifficult")}
         </Text>
         <SimpleGrid cols={4} spacing="xs" style={{ width: "100%" }}>
@@ -842,7 +849,7 @@ function QualityRatingPanel({
             </Button>
           </Tooltip>
         </SimpleGrid>
-        <Text fz={10} c="dimmed">
+        <Text fz={10} c="dimmed" className={lineClasses.ratingHint}>
           {t("Board.Practice.KeyboardHint")}
         </Text>
       </Stack>
