@@ -70,7 +70,12 @@ const clickText = (selector, text) =>
     (selector, text) => {
       const el = [...document.querySelectorAll(selector)].find(
         (el) =>
-          el.textContent.trim().startsWith(text) && el.getClientRects().length && !el.disabled,
+          el.textContent
+            .trim()
+            .replace(/^[♗♝]/, "B")
+            .startsWith(text) &&
+          el.getClientRects().length &&
+          !el.disabled,
       );
       if (!el) return false;
       el.click();
@@ -276,6 +281,10 @@ try {
     '[Event "Black coverage"]\n[Orientation "black"]\n[Start "[1,0,0,0,0]"]\n\n' +
     "1. Nf3 (1. g3 d5 2. Nf3 Nf6 3. Bg2) d5 2. g3 Nf6 3. Bg2 e6 4. O-O *\n";
   const black = await openRepertoire(documents, "Black coverage", blackSource);
+  await wait(
+    () => Boolean(document.querySelector("#left .orientation-black cg-board")),
+    "Black repertoire orientation",
+  );
   await top("build");
   await savedMove("e6", 100);
   assert.equal(readFileSync(black.path, "utf8"), blackSource);

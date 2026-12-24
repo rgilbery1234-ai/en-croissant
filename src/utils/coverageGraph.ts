@@ -20,8 +20,8 @@ function predecessorsOf(graph: Map<string, CoverageRule>) {
     return predecessors;
 }
 
-// A saved repetition can be fully covered. It only carries risk if the opponent can force an
-// exit to a gap, or every choice we have leads to risk. Start at the real gaps and work backwards.
+// A saved repetition can be fully covered. It only carries risk if an opponent reply can
+// reach a gap, or every choice we have carries risk. Work backwards from the real gaps.
 function positionsAtRisk(graph: Map<string, CoverageRule>, predecessors: Map<string, string[]>) {
     const queue = [...graph.keys()].filter((key) => graph.get(key)!.missingWeight > 0);
     const risk = new Set(queue);

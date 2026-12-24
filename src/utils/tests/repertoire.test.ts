@@ -178,6 +178,33 @@ describe("Build coverage", () => {
         expect(second.nearest.get(keyOf(leaf.node))).toEqual([gap]);
     });
 
+    it("updates a transposed gap when a saved reply is added or removed using the same database", async () => {
+        mockDatabase([
+            [direct + " " + prepared, 6],
+            [transposed + " Bg2 c5", 4],
+        ]);
+        const { produce } = new Immer({ autoFreeze: false });
+        const root = defaultTree().root;
+        addLine(root, direct + " " + prepared);
+        const { node: start, path: startPath } = addLine(root, transposed);
+        const original = await coverageFor(root, "white", start);
+        expect(original.coverage.get(keyOf(start))).toBeCloseTo(0.6);
+        expect(original.biggest).toBeDefined();
+
+        const extended = produce(root, (draft) => {
+            addLine(draft, transposed + " Bg2 c5");
+        });
+        const complete = await coverageFor(extended, "white", getNodeAtPath(extended, startPath));
+        expect(complete.coverage.get(keyOf(start))).toBe(1);
+        expect(complete.biggest).toBeUndefined();
+
+        const removed = produce(extended, (draft) => {
+            getNodeAtPath(draft, startPath).children.pop();
+        });
+        const recomputed = await coverageFor(removed, "white", getNodeAtPath(removed, startPath));
+        expect(recomputed).toEqual(original);
+    });
+
     it("combines significant White moves from separate occurrences in a Black repertoire", async () => {
         const root = defaultTree().root;
         addLine(root, direct + " Bg2 e6");
