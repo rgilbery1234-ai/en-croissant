@@ -469,6 +469,29 @@ try {
   );
   assert.deepEqual(await readSettings(socket), stored);
 
+  if (manifest && lineUpgrade) {
+    // Direct fixture IPC emits convert_progress outside the import dialog's
+    // lifecycle. Start a fresh application session after completing all setup.
+    console.log(
+      "Fixture session conversion flag",
+      await evaluate(
+        socket,
+        `JSON.parse(sessionStorage.getItem("database-conversion-state"))?.inProgress`,
+      ),
+    );
+    await restart();
+    assert.equal(await invoke(socket, "plugin:app|version", {}), previous);
+    await until(
+      () =>
+        evaluate(
+          socket,
+          `document.querySelectorAll('[role=dialog]').length === 1 &&
+      document.body.innerText.includes("Latest available version: ${next}")`,
+        ),
+      "one startup update dialog",
+    );
+    assert.deepEqual(await readSettings(socket), stored);
+  }
   if (localCandidate) {
     await restart(localCandidate);
   } else {
