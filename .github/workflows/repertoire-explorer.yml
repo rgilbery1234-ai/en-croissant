@@ -43,7 +43,12 @@ jobs:
       - run: ./scripts/prepare-database-tools.ps1
       - name: Build the Windows test executable
         run: pnpm tauri build --target x86_64-pc-windows-msvc --no-bundle -- --locked
-      - name: Test Lines, Build and Classic Practice in Tauri under an 8 GiB cap
+      - uses: actions/upload-artifact@v4
+        with:
+          name: repertoire-explorer-test-executable
+          retention-days: 3
+          path: src-tauri/target/x86_64-pc-windows-msvc/release/chessora.exe
+      - name: Test Explorer, Lines, Build and Classic Practice in Tauri under an 8 GiB cap
         run: node scripts/test-transpositions-windows.mjs src-tauri/target/x86_64-pc-windows-msvc/release/chessora.exe 0.16.9
       - name: Verify bookmarks and expansion after an application restart
         run: node scripts/test-transpositions-windows.mjs src-tauri/target/x86_64-pc-windows-msvc/release/chessora.exe 0.16.9 --relaunch

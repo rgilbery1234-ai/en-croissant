@@ -199,7 +199,9 @@ export default function Explorer({
             previous?.path === source.path
               ? {
                   ...previous,
-                  chapters: [...previous.chapters, { chapter: i, model, deck }],
+                  chapters: previous.chapters.some((entry) => entry.chapter === i)
+                    ? previous.chapters
+                    : [...previous.chapters, { chapter: i, model, deck }],
                 }
               : previous,
           );
@@ -225,6 +227,24 @@ export default function Explorer({
   const scopedChapters =
     scope !== "chapter" && loaded?.path === sourceFile.path ? loaded.chapters : emptyChapters;
   const currentDeck = deck?.key === deckId ? deck.cards : undefined;
+  useEffect(() => {
+    if (scope !== "file") return;
+    // Keep edits to the live chapter when switching to a different chapter
+    // within the same loaded scope. The other chapter indexes remain usable.
+    setLoaded((previous) => {
+      if (previous?.path !== file.path) return previous;
+      const cached = previous.chapters.find((entry) => entry.chapter === chapter);
+      const cards = currentDeck ?? cached?.deck;
+      if (cached?.model === current && cached.deck === cards) return previous;
+      return {
+        ...previous,
+        chapters: [
+          ...previous.chapters.filter((entry) => entry.chapter !== chapter),
+          { chapter, model: current, deck: cards },
+        ],
+      };
+    });
+  }, [scope, chapter, current, currentDeck, file.path, loaded?.path]);
   const chapters = useMemo(() => {
     const others = scopedChapters.filter(
       (c) => sourceFile.path !== file.path || c.chapter !== chapter,
@@ -795,14 +815,19 @@ export default function Explorer({
                         toggle(key, initialExpansion);
                     }}
                   >
-                    <Text size="sm" fw={group ? 600 : 500} truncate>
+                    <Text
+                      size="sm"
+                      fw={group ? 600 : 500}
+                      truncate
+                      title={nameOf(row) || entry.name}
+                    >
                       {nameOf(row) || entry.name}
                     </Text>
                     <Text size="xs" c="dimmed" truncate title={entry.notation}>
                       {[
                         entry.eco,
                         searching && `${source.chapter + 1}. ${source.model.chapterTitle}`,
-                        searching || !group ? entry.notation : `${entry.end - entry.start} lines`,
+                        group && !searching && `${entry.end - entry.start} lines`,
                         group && source.deck && `${due} due · ${practiced} practised`,
                         entry.lineId &&
                           source.deck &&
@@ -812,6 +837,13 @@ export default function Explorer({
                         .filter(Boolean)
                         .join(" · ")}
                     </Text>
+                    {(searching || !group) && entry.notation && (
+                      <Text size="xs" ff="monospace" truncate title={entry.notation}>
+                        {entry.path.length > 5
+                          ? "… " + entry.notation.split(" ").slice(-5).join(" ")
+                          : entry.notation}
+                      </Text>
+                    )}
                   </UnstyledButton>
                   <Tooltip label={bookmarked.has(key) ? "Remove bookmark" : "Bookmark variation"}>
                     <ActionIcon
@@ -856,7 +888,18 @@ export default function Explorer({
                             Train this branch
                           </Menu.Item>
                           <Menu.Item
-                            disabled={acting || !due}
+                            disabled={
+                              acting ||
+                              !due ||
+                              !source.model.leaves
+                                .slice(entry.start, entry.end)
+                                .some(
+                                  (leaf) =>
+                                    leaf.lastAlternate < entry.path.length &&
+                                    !!leaf.lineId &&
+                                    status(source.deck?.get(leaf.lineId), now) === "Due",
+                                )
+                            }
                             onClick={() => void perform(row, "due")}
                           >
                             Review due lines in this branch

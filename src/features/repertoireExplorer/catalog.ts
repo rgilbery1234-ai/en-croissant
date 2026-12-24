@@ -20,6 +20,7 @@ export type Entry = {
     end: number;
     lineId?: string;
     manual: boolean;
+    lastAlternate: number;
     search: string;
     moves: string;
     notation: string;
@@ -89,7 +90,7 @@ export const indexChapter = memoize(
             moves: string,
             notation: string,
             notes: string,
-            manual: boolean,
+            lastAlternate: number,
             answered: boolean,
             inherited?: Opening,
             parent?: Entry,
@@ -130,7 +131,8 @@ export const indexChapter = memoize(
                     answered && rootKey && !node.children.length
                         ? lineId(rootKey, 0, uci)
                         : undefined,
-                manual,
+                lastAlternate,
+                manual: lastAlternate >= 0,
                 search: "",
                 moves,
                 notation,
@@ -175,7 +177,7 @@ export const indexChapter = memoize(
                     `${moves} ${normalizeMoves(child.san)}`.trim(),
                     `${notation} ${label}`.trim(),
                     nextNotes,
-                    manual || (ownMove && i !== 0),
+                    ownMove && i !== 0 ? path.length : lastAlternate,
                     !!positionKey && !!index.keysByFen.get(child.fen) && (answered || ownMove),
                     opening,
                     entry,
@@ -186,7 +188,7 @@ export const indexChapter = memoize(
             entry.end = leaves.length;
             return entry;
         }
-        const tree = walk(root, [], "", "", "", "", false, false);
+        const tree = walk(root, [], "", "", "", "", -1, false);
         return { tree, chapterTitle, side, byId, byPath, byPosition, leaves, annotated };
     },
 );

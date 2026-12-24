@@ -151,6 +151,38 @@ async function openRepertoire(documents, title, source, legacyDeck) {
     await js((key, deck) => localStorage.setItem(key, JSON.stringify(deck)), deckKey, legacyDeck);
   }
   await evaluate(socket, 'location.assign("/files"); true');
+  if (title.startsWith("Explorer ")) {
+    await wait(
+      (title) => {
+        if (location.pathname !== "/files") return false;
+        const entry = [...document.querySelectorAll("span,p")].find(
+          (el) => el.textContent === title,
+        );
+        if (!entry?.getClientRects().length) return false;
+        entry.click();
+        return true;
+      },
+      "select " + title,
+      title,
+    );
+    await wait(
+      (title) => {
+        if (location.pathname !== "/files") return false;
+        const action = [...document.querySelectorAll("button")].find(
+          (b) => !!b.querySelector(".tabler-icon-zoom-check") && b.getClientRects().length,
+        );
+        const panel = action?.closest(".mantine-Group-root")?.parentElement;
+        if (!panel?.innerText.includes(title) || !panel.querySelector("cg-board") || !action)
+          return false;
+        action.click();
+        return true;
+      },
+      "open selected " + title,
+      title,
+    );
+    await top("practice");
+    return { path, deckKey };
+  }
   await wait(
     (title) => {
       if (location.pathname !== "/files") return false;
