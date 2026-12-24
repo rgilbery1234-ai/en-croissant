@@ -39,12 +39,7 @@ jobs:
           key: transposition-awareness-windows
           cache-on-failure: true
       - run: ./scripts/prepare-database-tools.ps1
-      - name: Build the Windows test executable
-        run: pnpm tauri build --target x86_64-pc-windows-msvc --no-bundle -- --locked
-      - name: Test Build and Classic Practice in Tauri under an 8 GiB cap
-        run: node scripts/test-transpositions-windows.mjs src-tauri/target/x86_64-pc-windows-msvc/release/chessora.exe
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: transposition-windows-results
-          path: transposition-results/
+      - name: Build the Windows test installer
+        run: pnpm tauri build --target x86_64-pc-windows-msvc --bundles nsis -- --locked
+      - name: Test the v0.16.6 upgrade, downgrade and FSRS recovery
+        run: node scripts/test-stable-updater-windows.mjs src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/Chessora_0.16.7_x64-setup.exe 0.16.6 0.16.7

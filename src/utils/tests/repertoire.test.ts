@@ -10,7 +10,7 @@ import {
     practicePath,
     syncDeck,
 } from "@/components/files/opening";
-import type { PracticeData } from "@/state/atoms";
+import { createPracticeStorage, type PracticeData } from "@/state/practiceStorage";
 import { positionFromFen } from "../chessops";
 import { searchPosition } from "../db";
 import { computeTreeCoverage } from "../repertoire";
@@ -303,6 +303,74 @@ describe("Classic FSRS reconciliation", () => {
         expect(deck.logs).toEqual([log]);
         expect(practicePath(prompts, b.node.fen, "Bg2")).toEqual(a.path);
         expect(syncDeck(deck, prompts).deck).toBe(deck);
+    });
+
+    it("backs up schedules before migration and recovers them after a legacy rewrite", () => {
+        const root = defaultTree().root;
+        const a = addLine(root, direct);
+        const b = addLine(root, transposed);
+        addLine(root, direct + " Bg2");
+        addLine(root, transposed + " Bg2");
+        const prompts = findPracticePositions(indexRepertoire(root), "white", []);
+        const older = { fen: b.node.fen, answer: "Bg2", card: existingCard(1, 3) };
+        const newer = { fen: a.node.fen, answer: "Bg2", card: existingCard(2, 5) };
+        const initial = { positions: [], logs: [] };
+        const original = { positions: [older, newer], logs: [] };
+        const raw = new Map([["deck-file-0", JSON.stringify(original)]]);
+        const storage = createPracticeStorage({
+            getItem: (key) => raw.get(key) ?? null,
+            setItem: (key, value) => {
+                raw.set(key, value);
+            },
+            removeItem: (key) => {
+                raw.delete(key);
+            },
+        });
+        const key = "deck-file-0";
+        storage.setItem(key, syncDeck(storage.getItem(key, initial), prompts).deck);
+        const backupKey = "fsrs-before-transpositions-v1:" + key;
+        expect(raw.get(backupKey)).toBe(JSON.stringify(original.positions));
+
+        const reviewed = { ...newer, card: existingCard(3, 6) };
+        raw.set(key, JSON.stringify({ positions: [reviewed], logs: [] }));
+        const upgraded = syncDeck(storage.getItem(key, initial), prompts).deck;
+        expect(upgraded.positions.find(({ answer }) => answer === "Bg2")?.card).toEqual(
+            JSON.parse(JSON.stringify(reviewed.card)),
+        );
+        expect(upgraded.archivedPositions).toEqual(JSON.parse(JSON.stringify([older])));
+        storage.setItem(key, upgraded);
+        expect(raw.get(backupKey)).toBe(JSON.stringify(original.positions));
+
+        const unreviewed = { ...newer, card: createEmptyCard() };
+        raw.set(key, JSON.stringify({ positions: [unreviewed], logs: [] }));
+        expect(
+            syncDeck(storage.getItem(key, initial), prompts).deck.positions.find(
+                ({ answer }) => answer === "Bg2",
+            )?.card,
+        ).toEqual(JSON.parse(JSON.stringify(older.card)));
+    });
+
+    it("leaves the live deck intact if backing up the original schedules fails", () => {
+        const original = JSON.stringify({
+            positions: [{ fen: INITIAL_FEN, answer: "e4", card: existingCard(1, 3) }],
+            logs: [],
+        });
+        const write = vi.fn(() => {
+            throw new Error("Storage full");
+        });
+        const storage = createPracticeStorage({
+            getItem: (key) => (key === "deck-file-0" ? original : null),
+            setItem: write,
+            removeItem: () => {},
+        });
+        expect(() =>
+            storage.setItem("deck-file-0", { positions: [], logs: [], archivedPositions: [] }),
+        ).toThrow("Storage full");
+        expect(write).toHaveBeenCalledTimes(1);
+        expect(write.mock.calls[0]).toEqual([
+            "fsrs-before-transpositions-v1:deck-file-0",
+            JSON.stringify(JSON.parse(original).positions),
+        ]);
     });
 
     it("preserves both intended Black replies even when their stored FENs are identical", () => {

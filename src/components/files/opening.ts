@@ -125,18 +125,22 @@ export function updateCardPerformance(
     });
 }
 
+function isNewerReview(candidate: Position, previous: Position) {
+    const candidateTime = +new Date(candidate.card.last_review ?? 0) || 0;
+    const previousTime = +new Date(previous.card.last_review ?? 0) || 0;
+    return (
+        candidateTime > previousTime ||
+        (candidateTime === previousTime && candidate.card.reps > previous.card.reps)
+    );
+}
+
 function latestCards(cards: Position[]) {
     const byKey = new Map<string, Position>();
-    const lastReview = ({ card }: Position) => +new Date(card.last_review ?? 0) || 0;
     for (const card of cards) {
         const key = storedPracticeKey(card);
         if (!key) continue;
         const previous = byKey.get(key);
-        if (
-            !previous ||
-            lastReview(card) > lastReview(previous) ||
-            (lastReview(card) === lastReview(previous) && card.card.reps > previous.card.reps)
-        ) {
+        if (!previous || isNewerReview(card, previous)) {
             byKey.set(key, card);
         }
     }
@@ -154,7 +158,9 @@ export function syncDeck(existing: PracticeData, prompts: PracticePositions) {
 
     for (const [key, { fen, answer }] of prompts) {
         const active = activeCards.get(key);
-        const previous = active ?? archivedCards.get(key);
+        const archived = archivedCards.get(key);
+        const previous =
+            archived && (!active || isNewerReview(archived, active)) ? archived : active;
         if (active) removed--;
         else added++;
         if (previous) selected.add(previous);
@@ -166,8 +172,8 @@ export function syncDeck(existing: PracticeData, prompts: PracticePositions) {
     }
 
     // A duplicate or deleted line can still have a distinct reviewed FSRS state worth retaining.
-    // Keep legacy logs verbatim; use the latest active card, or recover an archived card when a
-    // previously removed reply returns.
+    // Keep legacy logs verbatim and use the latest reviewed schedule across both copies.
+    // A legacy version may recreate a card without its archived history.
     const archivedPositions = [...archive, ...existing.positions].filter(
         (entry) => !selected.has(entry) && (entry.card.reps > 0 || entry.card.last_review != null),
     );

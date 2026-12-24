@@ -12,11 +12,9 @@ import type {
     AsyncStringStorage,
     SyncStorage,
 } from "jotai/vanilla/utils/atomWithStorage";
-import type { ReviewLog } from "ts-fsrs";
 import { z } from "zod";
 import type { BestMoves, GoMode } from "@/bindings";
 import { DEFAULT_TIME_CONTROL, type OpponentSettings } from "@/components/boards/OpponentForm";
-import { type Position, positionSchema } from "@/components/files/opening";
 import type { LocalOptions } from "@/components/panels/database/DatabasePanel";
 import { positionFromFen, swapMove } from "@/utils/chessops";
 import type { SuccessDatabaseInfo } from "@/utils/db";
@@ -31,7 +29,10 @@ import { getWinChance, normalizeScore } from "@/utils/score";
 import { genID, type Tab, tabSchema } from "@/utils/tabs";
 import { getEnginesDir } from "../utils/directories";
 import type { Session } from "../utils/session";
+import { createPracticeStorage, type PracticeData } from "./practiceStorage";
 import { createAsyncZodStorage, createZodStorage } from "./utils";
+
+export type { PracticeData } from "./practiceStorage";
 
 const zodArray = <Input, Output>(itemSchema: z.ZodType<Output, z.ZodTypeDef, Input>) => {
     const catchValue = {} as never;
@@ -462,24 +463,6 @@ export const currentGameIdAtom = tabValue(gameIdFamily);
 
 // Practice
 
-const reviewLogSchema = z
-    .object({
-        fen: z.string(),
-    })
-    .passthrough();
-
-const practiceDataSchema = z.object({
-    positions: positionSchema.array(),
-    archivedPositions: positionSchema.array().optional(),
-    logs: reviewLogSchema.array(),
-});
-
-export type PracticeData = {
-    positions: Position[];
-    archivedPositions?: Position[];
-    logs: (ReviewLog & { fen: string; answer?: string })[];
-};
-
 export const deckAtomFamily = atomFamily(
     ({ file, game }: { file: string; game: number }) =>
         atomWithStorage<PracticeData>(
@@ -488,7 +471,7 @@ export const deckAtomFamily = atomFamily(
                 positions: [],
                 logs: [],
             },
-            createZodStorage(practiceDataSchema, localStorage) as any as SyncStorage<PracticeData>, // TODO: fix types
+            createPracticeStorage(localStorage),
             { getOnInit: true },
         ),
 
