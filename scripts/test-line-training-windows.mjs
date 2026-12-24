@@ -4,6 +4,30 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { webViewCommand } from "./windows-webview.mjs";
 
+// Serialize in the WebView to compare the exact FSRS dates across process lifetimes.
+export function lineSnapshot(js) {
+  return js(async () => {
+    const db = await new Promise((resolve, reject) => {
+      const req = indexedDB.open("chessora-line-practice");
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+    try {
+      const txn = db.transaction(["cards", "reviews"]);
+      const read = (store) =>
+        new Promise((resolve, reject) => {
+          const req = txn.objectStore(store).getAll();
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => reject(req.error);
+        });
+      const [cards, reviews] = await Promise.all([read("cards"), read("reviews")]);
+      return JSON.parse(JSON.stringify({ cards, reviews }));
+    } finally {
+      db.close();
+    }
+  });
+}
+
 export async function testLineTraining({
   socket,
   js,
@@ -111,22 +135,7 @@ export async function testLineTraining({
     }
     await send("mouseReleased", b);
   }
-  const records = () =>
-    js(async () => {
-      const db = await new Promise((resolve, reject) => {
-        const req = indexedDB.open("chessora-line-practice");
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => reject(req.error);
-      });
-      return new Promise((resolve, reject) => {
-        const req = db.transaction("reviews").objectStore("reviews").getAll();
-        req.onsuccess = () => {
-          db.close();
-          resolve(req.result);
-        };
-        req.onerror = () => reject(req.error);
-      });
-    });
+  const records = async () => (await lineSnapshot(js)).reviews;
   const initial = await readLocal(largeFile.deckKey);
   await top("train");
   await button("Line options");

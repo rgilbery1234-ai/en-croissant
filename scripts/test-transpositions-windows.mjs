@@ -14,18 +14,19 @@ import { connect, evaluate, invoke, until, webViewCommand } from "./windows-webv
 assert.equal(process.platform, "win32");
 assert.equal(process.env.GITHUB_ACTIONS, "true");
 
-const output = resolve("transposition-results");
+const relaunch = process.argv[4] === "--relaunch";
+const output = resolve("transposition-results", relaunch ? "relaunch" : "");
 const work = resolve("transposition-fixtures");
 mkdirSync(output, { recursive: true });
 mkdirSync(work, { recursive: true });
 const report = {};
 const port = 41793;
 const ready = join(output, "windows-job.json");
-const stop = join(work, "stop");
+const stop = join(work, relaunch ? "stop-relaunch" : "stop");
 const samples = join(output, "memory.csv");
 const large = largePgn(360);
 const launchPgn = join(work, "Launch.pgn");
-writeFileSync(launchPgn, large.source);
+if (!relaunch) writeFileSync(launchPgn, large.source);
 const wrapper = spawn(
   "pwsh",
   [
@@ -190,7 +191,7 @@ async function savedMove(san, percent) {
   );
 }
 
-try {
+async function verify() {
   report.hardware = await until(
     () => JSON.parse(readFileSync(ready, "utf8")),
     "Windows memory job",
@@ -205,6 +206,35 @@ try {
   report.version = await invoke(socket, "plugin:app|version", {});
   assert.equal(report.version, process.argv[3] ?? "0.16.7");
   const documents = await until(() => readLocal("document-dir"), "repertoire directory");
+  if (relaunch) {
+    const { lineSnapshot } = await import("./test-line-training-windows.mjs");
+    const first = JSON.parse(readFileSync(join(work, "line-snapshot.json"), "utf8"));
+    report.previousPid = first.pid;
+    await openRepertoire(documents, "Winawer");
+    await top("train");
+    // The intervening Caro-Kann test switched the preference to beginning.
+    // Reopen the same marked drill, which has its own FSRS schedule.
+    await wait(() => {
+      const start = document.querySelector('select[aria-label="Start lines from"]');
+      if (!start) return false;
+      start.value = "marked";
+      start.dispatchEvent(new Event("change", { bubbles: true }));
+      return true;
+    }, "marked Winawer start");
+    await wait(
+      () => document.querySelector("#topRight")?.innerText.includes("0 unseen · 2 eligible"),
+      "two previously reviewed Winawer lines",
+    );
+    const restored = await lineSnapshot(js);
+    assert.deepEqual(restored, first.state);
+    await clickText(practice, "Show line logs");
+    await wait(
+      () => document.body.innerText.includes("Expected e5, played a3"),
+      "Winawer mistake after relaunch",
+    );
+    report.restored = { cards: restored.cards.length, reviews: restored.reviews.length };
+    return;
+  }
   const referenceDir = join(process.env.APPDATA, "io.github.rgilbery1234.chessora", "db");
   mkdirSync(referenceDir, { recursive: true });
   const db = join(referenceDir, "Transposition reference.db3");
@@ -392,6 +422,20 @@ try {
     preservedPriorLogs: 2,
     nativeReviewPassed: true,
   };
+  if (report.version === "0.16.8") {
+    const { lineSnapshot } = await import("./test-line-training-windows.mjs");
+    const state = await lineSnapshot(js);
+    assert.equal(state.cards.length, 3);
+    assert.equal(state.reviews.length, 4);
+    writeFileSync(
+      join(work, "line-snapshot.json"),
+      JSON.stringify({ pid: report.hardware.pid, state }),
+    );
+  }
+}
+
+try {
+  await verify();
 } catch (error) {
   report.error = error.stack;
   if (socket) {
