@@ -27,6 +27,10 @@ export type Line = {
     start: number;
 };
 
+export function lineId(rootKey: string | undefined, start: number, moves: string) {
+    return JSON.stringify([rootKey, start, moves]);
+}
+
 export const sideToMove = (node: TreeNode): Color =>
     node.fen.split(" ", 2)[1] === "b" ? "black" : "white";
 
@@ -100,7 +104,7 @@ export function collectLines(
                     .slice(1)
                     .map((n) => makeUci(n.move!))
                     .join(" ");
-                const id = JSON.stringify([keysByFen.get(root.fen), start.length, moves]);
+                const id = lineId(keysByFen.get(root.fen), start.length, moves);
                 if (!lines.has(id))
                     lines.set(id, {
                         id,

@@ -360,7 +360,7 @@ export function LineSession({ trainer, children }: Props & { children: ReactNode
   );
 }
 
-export function LineNotation({ trainer }: Props) {
+export function LineNotation({ trainer, openExplorer }: Props & { openExplorer?: () => void }) {
   const [page, setPage] = useState(1);
   const { session, listed: lines, deck } = trainer;
   const automatic = useMemo(() => new Set(trainer.lines.map((line) => line.id)), [trainer.lines]);
@@ -384,6 +384,11 @@ export function LineNotation({ trainer }: Props) {
           <Button size="compact-xs" variant="light" onClick={() => trainer.showViewer(false)}>
             Tree notation
           </Button>
+          {openExplorer && (
+            <Button size="compact-xs" variant="subtle" onClick={openExplorer}>
+              Repertoire Explorer
+            </Button>
+          )}
           {max > 1 && (
             <Pagination size="xs" total={max} value={current} onChange={setPage} siblings={0} />
           )}

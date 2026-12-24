@@ -3,6 +3,7 @@ import { atomWithStorage } from "jotai/utils";
 export type SavedLocation = { id: string; chapter: number };
 export type Preferences = {
     expanded: Record<string, boolean>;
+    chapterExpansion?: Record<number, boolean>;
     names: Record<string, string>;
     bookmarks: SavedLocation[];
     recent: SavedLocation[];

@@ -30,7 +30,7 @@ import { useStore } from "zustand";
 import type { FileMetadata } from "@/components/files/file";
 import { TreeStateContext } from "@/components/common/TreeStateContext";
 import { type Deck, status } from "@/features/lineTraining/lines";
-import { deckKey, loadDeck } from "@/features/lineTraining/storage";
+import { deckKey, loadDeck, loadRecentMisses } from "@/features/lineTraining/storage";
 import { keyMapAtom } from "@/state/keybinds";
 import type { TreeState } from "@/utils/treeReducer";
 import {
@@ -39,7 +39,7 @@ import {
   displayChildren,
   type Entry,
   indexChapter,
-  matches,
+  prepareSearch,
   normalize,
 } from "./catalog";
 import { openings } from "./openings";
@@ -72,12 +72,14 @@ export default function Explorer({
   file,
   chapter,
   directory,
+  focusSearch,
   close,
   activate,
 }: {
   file: FileMetadata;
   chapter: number;
   directory: string;
+  focusSearch: boolean;
   close: () => void;
   activate: (
     action: ExplorerAction,
@@ -129,6 +131,10 @@ export default function Explorer({
     { enabled: shortcut, enableOnFormTags: true },
   );
 
+  useEffect(() => {
+    if (focusSearch) input.current?.focus();
+  }, [focusSearch]);
+
   const deckId = deckKey(file.path, chapter, current.side);
   useEffect(() => {
     let cancelled = false;
@@ -160,7 +166,10 @@ export default function Explorer({
     setScope(value);
     setBusy("");
     setProblem("");
-    if (value === "chapter") return;
+    if (value === "chapter") {
+      setLoaded(undefined);
+      return;
+    }
     const controller = new AbortController();
     load.current = controller;
     const { signal } = controller;
@@ -224,6 +233,29 @@ export default function Explorer({
     return others.sort((a, b) => a.chapter - b.chapter);
   }, [scopedChapters, sourceFile.path, file.path, chapter, current, currentDeck]);
 
+  const [misses, setMisses] = useState<{
+    path: string;
+    byChapter: Map<number, Map<string, number>>;
+  }>();
+  useEffect(() => {
+    if (view !== "Recent misses") return;
+    let cancelled = false;
+    void (async () => {
+      const byChapter = new Map<number, Map<string, number>>();
+      for (const source of chapters) {
+        if (cancelled) return;
+        const key = deckKey(sourceFile.path, source.chapter, source.model.side);
+        byChapter.set(source.chapter, await loadRecentMisses(key));
+      }
+      if (!cancelled) setMisses({ path: sourceFile.path, byChapter });
+    })().catch(() => {
+      if (!cancelled) setProblem("Recent missed lines could not be loaded.");
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [view, chapters, sourceFile.path]);
+  const missHistory = misses?.path === sourceFile.path ? misses.byChapter : undefined;
   const location = current.byPath.get(position.join(","));
   const currentKey = location?.positionKey;
   const selected = locationKey(chapter, location?.id ?? "");
@@ -266,10 +298,15 @@ export default function Explorer({
 
   const rows = useMemo(() => {
     const out: Row[] = [];
+    const match = prepareSearch(query);
     for (const source of chapters) {
       function group(entry: Entry, depth: number) {
         out.push({ source, entry, depth });
-        if (sourcePrefs.expanded[keyFor(source, entry)] ?? depth === 0) {
+        if (
+          sourcePrefs.expanded[keyFor(source, entry)] ??
+          sourcePrefs.chapterExpansion?.[source.chapter] ??
+          depth === 0
+        ) {
           for (const child of displayChildren(
             entry,
             revealed?.chapter === source.chapter ? revealed.id : undefined,
@@ -297,22 +334,26 @@ export default function Explorer({
               ]
             : source.model.leaves;
       for (const entry of candidates) {
-        const card = entry.line && source.deck?.get(entry.line.id);
-        const grade = entry.line && source.deck ? status(card, now) : "";
+        const card = entry.lineId ? source.deck?.get(entry.lineId) : undefined;
+        const grade = entry.lineId && source.deck ? status(card, now) : "";
         const key = keyFor(source, entry);
-        if (view === "Recent misses" && !card?.lastFailed) continue;
+        if (
+          view === "Recent misses" &&
+          (!entry.lineId || !missHistory?.get(source.chapter)?.has(entry.lineId))
+        )
+          continue;
         if (filter === "Due" && grade !== "Due") continue;
         if (filter === "Unseen" && grade !== "Unseen") continue;
         if (filter === "Practised" && !card) continue;
         if (filter === "Frequently missed" && (card?.incorrect ?? 0) < 2) continue;
         if (filter === "Bookmarked" && !bookmarked.has(key)) continue;
-        if (filter === "Manual only" && (!entry.manual || !entry.line)) continue;
+        if (filter === "Manual only" && (!entry.manual || !entry.lineId)) continue;
         const aliases = [];
         for (let group: Entry | undefined = entry; group; group = group.parent) {
           const alias = sourcePrefs.names[keyFor(source, group)];
           if (alias) aliases.push(alias);
         }
-        if (matches(entry, query, aliases.join(" "))) out.push({ source, entry, depth: 0 });
+        if (match(entry, aliases.join(" "))) out.push({ source, entry, depth: 0 });
       }
     }
     if (view === "Recent study" && !target) {
@@ -327,11 +368,23 @@ export default function Explorer({
     }
     if (view === "Recent misses") {
       const date = ({ source, entry }: Row) =>
-        +(source.deck?.get(entry.line?.id ?? "")?.card.last_review ?? 0);
+        missHistory?.get(source.chapter)?.get(entry.lineId ?? "") ?? 0;
       out.sort((a, b) => date(b) - date(a));
     }
     return out;
-  }, [chapters, sourcePrefs, searching, filter, now, query, view, target, bookmarked, revealed]);
+  }, [
+    chapters,
+    sourcePrefs,
+    searching,
+    filter,
+    now,
+    query,
+    view,
+    target,
+    bookmarked,
+    revealed,
+    missHistory,
+  ]);
 
   const totals = useMemo(
     () =>
@@ -340,7 +393,7 @@ export default function Explorer({
           const due = [0],
             practised = [0];
           for (const entry of source.model.leaves) {
-            const card = entry.line && source.deck?.get(entry.line.id);
+            const card = entry.lineId ? source.deck?.get(entry.lineId) : undefined;
             due.push(due.at(-1)! + Number(!!card && status(card, now) === "Due"));
             practised.push(practised.at(-1)! + Number(!!card));
           }
@@ -386,14 +439,7 @@ export default function Explorer({
           throw new Error("The saved position changed. Reload this repertoire and try again.");
         return {
           path: fresh.path,
-          lines:
-            action === "study"
-              ? []
-              : action === "line"
-                ? fresh.line
-                  ? [fresh.line]
-                  : []
-                : branchLines(model, fresh),
+          lines: action === "study" ? [] : branchLines(root, model, fresh, action === "line"),
         };
       });
       if (action === "study") {
@@ -427,14 +473,23 @@ export default function Explorer({
   }
 
   function expandAll(expanded: boolean) {
-    const values = Object.fromEntries(
-      chapters.flatMap((source) =>
-        [...source.model.byId.values()]
-          .filter((entry) => entry.children.length)
-          .map((entry) => [keyFor(source, entry), expanded]),
-      ),
+    const affected = new Set(chapters.map((source) => source.chapter));
+    update(
+      (prev) => ({
+        ...prev,
+        chapterExpansion: {
+          ...prev.chapterExpansion,
+          ...Object.fromEntries(chapters.map((source) => [source.chapter, expanded])),
+        },
+        expanded: Object.fromEntries(
+          Object.entries(prev.expanded).filter(([key]) => {
+            const [chapter] = JSON.parse(key) as [number, string];
+            return !affected.has(chapter);
+          }),
+        ),
+      }),
+      sourceFile.path,
     );
-    update((prev) => ({ ...prev, expanded: { ...prev.expanded, ...values } }), sourceFile.path);
   }
 
   const highlighted =
@@ -668,8 +723,10 @@ export default function Explorer({
               const { entry, source, depth } = row;
               const key = keyFor(source, entry);
               const group = entry.children.length > 0;
-              const expanded = sourcePrefs.expanded[key] ?? depth === 0;
-              const card = entry.line && source.deck?.get(entry.line.id);
+              const initialExpansion =
+                sourcePrefs.chapterExpansion?.[source.chapter] ?? depth === 0;
+              const expanded = sourcePrefs.expanded[key] ?? initialExpansion;
+              const card = entry.lineId ? source.deck?.get(entry.lineId) : undefined;
               const counts = totals.get(source)!;
               const due = counts.due[entry.end] - counts.due[entry.start];
               const practiced = counts.practised[entry.end] - counts.practised[entry.start];
@@ -696,7 +753,7 @@ export default function Explorer({
                       size="sm"
                       aria-label={`${expanded ? "Collapse" : "Expand"} ${nameOf(row) || entry.name}`}
                       aria-expanded={expanded}
-                      onClick={() => toggle(key, depth === 0)}
+                      onClick={() => toggle(key, initialExpansion)}
                     >
                       {expanded ? <IconChevronDown size={15} /> : <IconChevronRight size={15} />}
                     </ActionIcon>
@@ -735,7 +792,7 @@ export default function Explorer({
                         ((e.key === "ArrowLeft" && expanded) ||
                           (e.key === "ArrowRight" && !expanded))
                       )
-                        toggle(key, depth === 0);
+                        toggle(key, initialExpansion);
                     }}
                   >
                     <Text size="sm" fw={group ? 600 : 500} truncate>
@@ -747,10 +804,10 @@ export default function Explorer({
                         searching && `${source.chapter + 1}. ${source.model.chapterTitle}`,
                         searching || !group ? entry.notation : `${entry.end - entry.start} lines`,
                         group && source.deck && `${due} due · ${practiced} practised`,
-                        entry.line &&
+                        entry.lineId &&
                           source.deck &&
                           status(card, now).replace("Practiced", "Practised"),
-                        entry.line && entry.manual && "Manual only",
+                        entry.lineId && entry.manual && "Manual only",
                       ]
                         .filter(Boolean)
                         .join(" · ")}
@@ -785,7 +842,7 @@ export default function Explorer({
                       <Menu.Item disabled={acting} onClick={() => void perform(row, "study")}>
                         Study variation
                       </Menu.Item>
-                      {entry.line && (
+                      {entry.lineId && (
                         <Menu.Item disabled={acting} onClick={() => void perform(row, "line")}>
                           Train this line
                         </Menu.Item>

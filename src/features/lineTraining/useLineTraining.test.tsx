@@ -119,3 +119,19 @@ it("retries the same saved line without consuming another slot", async () => {
   expect(trainer.session!.run.line).toBe(line);
   expect(trainer.session!.run.mistakes).toEqual([]);
 });
+
+it("limits an explorer session to the supplied line IDs and treats unseen lines as distinct from due", async () => {
+  const [line] = trainer.lines;
+  await act(async () => trainer.stop());
+  await act(async () => trainer.start(true, undefined, { lines: [line], dueOnly: true }));
+  expect(trainer.session).toBeUndefined();
+  await act(async () => trainer.start(true, undefined, { lines: [line], dueOnly: false }));
+  expect(trainer.session?.total).toBe(1);
+  expect(trainer.session?.run.line.id).toBe(line.id);
+  await act(async () => trainer.board!.play("d4"));
+  await act(async () => trainer.stop());
+  await act(async () => vi.advanceTimersByTimeAsync(16 * 60 * 1000));
+  await act(async () => trainer.start(true, undefined, { lines: [line], dueOnly: true }));
+  expect(trainer.session?.run.line.id).toBe(line.id);
+  expect(trainer.deck?.get(line.id)?.incorrect).toBe(1);
+});

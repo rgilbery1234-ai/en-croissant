@@ -12,6 +12,7 @@ import { writeTextFile } from "@tauri-apps/plugin-fs";
 import type { Piece } from "chessops";
 import { useAtom, useAtomValue, useStore as useJotaiStore } from "jotai";
 import { lazy, Suspense, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { useHotkeys as useKeyboardShortcut } from "react-hotkeys-hook";
 import { useTranslation } from "react-i18next";
 import { useStore } from "zustand";
 import {
@@ -157,6 +158,26 @@ function BoardAnalysis() {
 
   const canExplore =
     !!isRepertoire && !editingMode && practiceState.phase === "idle" && !trainer.session;
+  const [focusExplorer, setFocusExplorer] = useState(false);
+  function openExplorer(focus = false) {
+    trainer.showViewer(false);
+    setFocusExplorer(focus);
+    setShowExplorer(true);
+  }
+  useKeyboardShortcut(
+    "mod+f",
+    (event) => {
+      if (document.activeElement?.closest('[role="dialog"]')) return;
+      event.preventDefault();
+      openExplorer(true);
+    },
+    {
+      enabled:
+        canExplore &&
+        (!showExplorer || trainer.viewer) &&
+        !Object.values(keyMap).some((key) => /(?:ctrl|meta|cmd|mod)\+f\b/i.test(key.keys)),
+    },
+  );
   async function activate(
     action: ExplorerAction,
     file: FileMetadata,
@@ -351,7 +372,10 @@ function BoardAnalysis() {
           <Stack h="100%" gap="xs">
             {!trainer.session && <DetachedEval />}
             {trainer.session || trainer.viewer ? (
-              <LineNotation trainer={trainer} />
+              <LineNotation
+                trainer={trainer}
+                openExplorer={canExplore ? () => openExplorer() : undefined}
+              />
             ) : showExplorer && canExplore && tabFile ? (
               <Suspense
                 fallback={
@@ -364,6 +388,7 @@ function BoardAnalysis() {
                   file={tabFile}
                   chapter={chapter}
                   directory={documentDir}
+                  focusSearch={focusExplorer}
                   close={() => setShowExplorer(false)}
                   activate={activate}
                 />
@@ -371,7 +396,7 @@ function BoardAnalysis() {
             ) : (
               <GameNotation
                 topBar
-                openExplorer={canExplore ? () => setShowExplorer(true) : undefined}
+                openExplorer={canExplore ? () => openExplorer() : undefined}
                 controls={
                   <BoardControls
                     editingMode={editingMode}

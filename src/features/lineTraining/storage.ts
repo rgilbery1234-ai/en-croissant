@@ -46,6 +46,31 @@ export function loadLogs(scope: string) {
     return read<Review["record"]>("reviews", scope);
 }
 
+export async function loadRecentMisses(scope: string, limit = 30) {
+    const db = await open();
+    return new Promise<Map<string, number>>((resolve, reject) => {
+        const misses = new Map<string, number>();
+        const request = db
+            .transaction("reviews")
+            .objectStore("reviews")
+            .index("scope")
+            .openCursor(scope, "prev");
+        request.onsuccess = () => {
+            const cursor = request.result;
+            if (!cursor || misses.size >= limit) {
+                resolve(misses);
+                return;
+            }
+            const record: Review["record"] = cursor.value;
+            if (record.log.rating === 1 && !misses.has(record.id)) {
+                misses.set(record.id, +record.log.review);
+            }
+            cursor.continue();
+        };
+        request.onerror = () => reject(request.error);
+    });
+}
+
 export async function saveReview(scope: string, { entry, record }: Review) {
     const db = await open();
     return new Promise<void>((resolve, reject) => {

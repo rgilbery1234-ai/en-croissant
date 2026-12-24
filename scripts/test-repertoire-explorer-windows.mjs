@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { largePgn } from "./large-pgn-fixture.mjs";
 import { webViewCommand } from "./windows-webview.mjs";
 
@@ -21,8 +22,6 @@ export async function testExplorer({
   pieces,
 }) {
   const opens = () => click('[aria-label="Open repertoire explorer"]');
-  const locate = (text) =>
-    clickText(`${explorer} [data-explorer-row] span, ${explorer} button`, text);
   const visible = (text) =>
     wait(
       (text) => document.querySelector("[data-repertoire-explorer]")?.innerText.includes(text),
@@ -139,6 +138,9 @@ export async function testExplorer({
     deviceScaleFactor: 1,
     mobile: false,
   });
+  await js(
+    () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+  );
   await capture("01-hierarchy");
   await webViewCommand(socket, "Emulation.clearDeviceMetricsOverride");
   let result = await query("unique explorer note");
@@ -170,6 +172,21 @@ export async function testExplorer({
   await visible("1 results");
   await clickFirst();
   await boardAt(pieces(fen("e4 c6")));
+  await query("black response");
+  await visible("1 results");
+  await click(`${explorer} [data-index] button[aria-label^="Actions for"]`);
+  await clickText('[role="menuitem"]', "Train this line");
+  await wait(() => !!document.querySelector("[data-line-phase=user]"), "Black line prompt");
+  await boardAt(pieces(fen("e4")));
+  assert.ok(
+    await js(() => !!document.querySelector("#left cg-board").closest(".orientation-black")),
+  );
+  await clickText("#topRight button", "Stop");
+  await wait(
+    () => !!document.querySelector("[data-repertoire-explorer]"),
+    "Explorer restored after Black line",
+  );
+  await select("Search scope", "All chapters");
   await query("Nf3 d5 g3 Nf6");
   await visible("1 results");
   await clickFirst();
@@ -191,6 +208,23 @@ export async function testExplorer({
   await visible("2 saved occurrences");
   await capture("03-transpositions");
   assert.equal(readFileSync(file.path, "utf8"), source);
+  const separate = join(documents, "Separate test repertoire.pgn");
+  writeFileSync(
+    separate,
+    '[Event "Separate test chapter"]\n\n1. d4 d5 {Separate test comment} *\n',
+  );
+  writeFileSync(separate.replace(/\.pgn$/, ".info"), '{"type":"repertoire","tags":[]}');
+  await select("Search scope", "Find other repertoire files");
+  await wait(
+    () => !document.body.innerText.includes("Finding repertoire files"),
+    "discovery finished",
+  );
+  await select("Search scope", "Separate test repertoire");
+  await clickText(`${explorer} button`, "Hierarchy");
+  await query("Separate test comment");
+  await visible("1 results");
+  await clickFirst();
+  await boardAt(pieces(fen("d4 d5")));
   const saved = await js((key) => JSON.parse(localStorage.getItem(key)), prefs);
   assert.equal(saved[file.path].bookmarks.length, 1);
   assert.ok(saved[file.path].recent.length >= 4);
@@ -202,6 +236,8 @@ export async function testExplorer({
     annotation: true,
     multiChapter: true,
     branchTraining: true,
+    blackLine: true,
+    otherFile: true,
     occurrences: 2,
     pgnPreserved: true,
   };

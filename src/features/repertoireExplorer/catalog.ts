@@ -1,7 +1,7 @@
 import { makeUci } from "chessops";
 import { INITIAL_FEN } from "chessops/fen";
 import { memoize } from "proxy-memoize";
-import { collectLines, type Line, lineCatalog, sideToMove } from "@/features/lineTraining/lines";
+import { collectLines, lineCatalog, lineId, sideToMove } from "@/features/lineTraining/lines";
 import { ANNOTATION_INFO } from "@/utils/annotation";
 import { indexRepertoire } from "@/utils/repertoireIndex";
 import type { GameHeaders, TreeNode } from "@/utils/treeReducer";
@@ -18,7 +18,7 @@ export type Entry = {
     positionKey?: string;
     start: number;
     end: number;
-    line?: Line;
+    lineId?: string;
     manual: boolean;
     search: string;
     moves: string;
@@ -65,8 +65,6 @@ export const indexChapter = memoize(
     }) => {
         const index = indexRepertoire(root);
         const side = headers.orientation ?? "white";
-        const lines = collectLines(lineCatalog(root, index), side, [], "viewer");
-        const byLine = new Map(lines.map((line) => [line.path.join(","), line]));
         const byId = new Map<string, Entry>();
         const byPath = new Map<string, Entry>();
         const byPosition = new Map<string, Entry[]>();
@@ -92,6 +90,7 @@ export const indexChapter = memoize(
             notation: string,
             notes: string,
             manual: boolean,
+            answered: boolean,
             inherited?: Opening,
             parent?: Entry,
             previous?: TreeNode,
@@ -127,7 +126,10 @@ export const indexChapter = memoize(
                 positionKey,
                 start: leaves.length,
                 end: leaves.length,
-                line: byLine.get(path.join(",")),
+                lineId:
+                    answered && rootKey && !node.children.length
+                        ? lineId(rootKey, 0, uci)
+                        : undefined,
                 manual,
                 search: "",
                 moves,
@@ -145,6 +147,8 @@ export const indexChapter = memoize(
             entry.search = normalize(
                 [
                     chapterTitle,
+                    headers.other?.Chapter,
+                    headers.other?.Title,
                     chapterLabel,
                     rootEco,
                     opening?.name,
@@ -172,6 +176,7 @@ export const indexChapter = memoize(
                     `${notation} ${label}`.trim(),
                     nextNotes,
                     manual || (ownMove && i !== 0),
+                    !!positionKey && !!index.keysByFen.get(child.fen) && (answered || ownMove),
                     opening,
                     entry,
                     node,
@@ -181,7 +186,7 @@ export const indexChapter = memoize(
             entry.end = leaves.length;
             return entry;
         }
-        const tree = walk(root, [], "", "", "", "", false);
+        const tree = walk(root, [], "", "", "", "", false, false);
         return { tree, chapterTitle, side, byId, byPath, byPosition, leaves, annotated };
     },
 );
@@ -201,28 +206,35 @@ export function displayChildren(entry: Entry, reveal?: string) {
     });
 }
 
-export function matches(entry: Entry, query: string, alias = "") {
-    if (!query.trim()) return true;
-    const words = normalize(query).trim().split(/\s+/);
-    const text = `${entry.search} ${normalize(alias)}`;
+export function prepareSearch(query: string) {
+    const words = normalize(query).trim().split(/\s+/).filter(Boolean);
     const sequence = normalizeMoves(query);
-    return (
-        words.every((word) => text.includes(word)) || (!!sequence && entry.moves.includes(sequence))
-    );
+    return (entry: Entry, aliases = "") => {
+        const text = aliases ? `${entry.search} ${normalize(aliases)}` : entry.search;
+        return (
+            words.every((word) => text.includes(word)) ||
+            (!!sequence && entry.moves.includes(sequence))
+        );
+    };
 }
 
-export function branchLines(chapter: Chapter, entry: Entry) {
-    return chapter.leaves.slice(entry.start, entry.end).flatMap((leaf) => {
-        const line = leaf.line;
-        if (!line) return [];
-        // The chosen branch is explicit. Below it use the existing first-saved
-        // response rule without changing the line's starting offset or FSRS ID.
-        const followsBranch = line.path.every(
+export function matches(entry: Entry, query: string, alias?: string) {
+    return prepareSearch(query)(entry, alias);
+}
+
+export function branchLines(root: TreeNode, chapter: Chapter, entry: Entry, leafOnly = false) {
+    if (leafOnly && !entry.lineId) return [];
+    const lines = collectLines(lineCatalog(root), chapter.side, [], "viewer");
+    if (leafOnly) return lines.filter((line) => line.id === entry.lineId);
+    return lines.filter((line) => {
+        if (!entry.path.every((choice, ply) => line.path[ply] === choice)) return false;
+        // An explicitly selected prefix is part of the saved line. Below it
+        // retain the first-saved-response rule and the complete line's FSRS ID.
+        return line.path.every(
             (choice, ply) =>
                 ply < entry.path.length ||
                 choice === 0 ||
                 sideToMove(line.nodes[ply]) !== chapter.side,
         );
-        return followsBranch ? [line] : [];
     });
 }
