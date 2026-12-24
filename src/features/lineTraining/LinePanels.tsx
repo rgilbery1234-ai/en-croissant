@@ -15,7 +15,7 @@ import {
   UnstyledButton,
 } from "@mantine/core";
 import { IconBook, IconRoute } from "@tabler/icons-react";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { lineText, type Settings, status } from "./lines";
 import { loadLogs, type Review } from "./storage";
 import type { LineTraining } from "./useLineTraining";
@@ -242,10 +242,12 @@ export function LineStart({ trainer }: Props) {
       </Group>
       <Text size="xs" c="dimmed">
         {!deck
-          ? "Line progress unavailable"
+          ? error
+            ? "Line progress unavailable"
+            : "Loading line progress…"
           : !lines.length
             ? "No saved responses from this position."
-            : `${stats.Due} due · ${stats.Unseen} unseen · ${lines.length} total`}
+            : `${stats.Due} due · ${stats.Unseen} unseen · ${lines.length} eligible`}
       </Text>
       <Group gap="xs">
         <Button variant="subtle" color="teal" size="compact-xs" onClick={() => showViewer(!viewer)}>
@@ -357,7 +359,8 @@ export function LineSession({ trainer, children }: Props & { children: ReactNode
 
 export function LineNotation({ trainer }: Props) {
   const [page, setPage] = useState(1);
-  const { session, lines, deck } = trainer;
+  const { session, listed: lines, deck } = trainer;
+  const automatic = useMemo(() => new Set(trainer.lines.map((line) => line.id)), [trainer.lines]);
   const max = Math.max(1, Math.ceil(lines.length / 25));
   const current = Math.min(max, page);
   if (session) {
@@ -397,7 +400,7 @@ export function LineNotation({ trainer }: Props) {
                   onClick={() => trainer.study(line)}
                   title="Study this line in tree notation"
                 >
-                  <Text size="sm">
+                  <Text size="sm" component="span">
                     <b>{(current - 1) * 25 + i + 1}.</b> {lineText(line)}
                   </Text>
                 </UnstyledButton>
@@ -405,6 +408,7 @@ export function LineNotation({ trainer }: Props) {
                   <Text size="xs" c="dimmed">
                     {deck ? status(entry) : "—"}
                     {entry && " · " + entry.card.due.toLocaleString()}
+                    {!automatic.has(line.id) && " · Manual only"}
                   </Text>
                   <Button
                     size="compact-xs"

@@ -2,6 +2,7 @@ name: Native Windows full line practice
 on:
   push:
     branches: [feature/full-line-training-v0.16.8]
+    paths-ignore: ["docs/**"]
   workflow_dispatch:
 
 permissions:
@@ -13,6 +14,7 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 45
     env:
+      CHESSORA_PROFILE_SEARCH: "1"
       GIT_CONFIG_COUNT: "1"
       GIT_CONFIG_KEY_0: core.autocrlf
       GIT_CONFIG_VALUE_0: "false"

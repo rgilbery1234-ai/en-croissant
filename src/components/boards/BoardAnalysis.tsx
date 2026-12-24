@@ -128,7 +128,8 @@ function BoardAnalysis() {
     tabFile?.path ?? "",
     getTabGameNumber(currentTab),
   );
-  const isPracticeRating = !!trainer.session || (practicing && practiceState.phase === "correct");
+  const isPracticeRating =
+    trainer.viewer || !!trainer.session || (practicing && practiceState.phase === "correct");
 
   const setPracticePath = useStore(store, (s) => s.setPracticePath);
   useEffect(() => {

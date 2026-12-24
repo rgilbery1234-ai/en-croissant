@@ -21,7 +21,10 @@ function open() {
             db.createObjectStore("reviews", { autoIncrement: true }).createIndex("scope", "scope");
         };
         request.onsuccess = () => resolve(request.result);
-        request.onerror = () => reject(request.error);
+        request.onerror = () => {
+            database = undefined;
+            reject(request.error);
+        };
     });
     return database;
 }

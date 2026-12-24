@@ -1,0 +1,111 @@
+import { Provider } from "jotai";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { TreeStateContext } from "@/components/common/TreeStateContext";
+import { createTreeStore, type TreeStore } from "@/state/store/tree";
+import { playSound } from "@/utils/sound";
+import { saveReview } from "./storage";
+import { useLineTraining, type LineTraining } from "./useLineTraining";
+
+vi.mock("@/utils/sound", () => ({ playSound: vi.fn() }));
+vi.mock("./useLineWeights", () => ({ useLineWeights: () => new Map() }));
+vi.mock("./storage", async (original) => ({
+  ...(await original<typeof import("./storage")>()),
+  loadDeck: async () => new Map(),
+  saveReview: vi.fn(async () => {}),
+}));
+
+let root: Root;
+let store: TreeStore;
+let trainer: LineTraining;
+function Host({ chapter }: { chapter: number }) {
+  trainer = useLineTraining(true, "fixture", chapter);
+  return null;
+}
+function render(chapter: number) {
+  root.render(
+    <Provider>
+      <TreeStateContext.Provider value={store}>
+        <Host chapter={chapter} />
+      </TreeStateContext.Provider>
+    </Provider>,
+  );
+}
+beforeEach(async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.useFakeTimers();
+  store = createTreeStore();
+  store.getState().makeMoves({ payload: ["e4", "c5", "Nf3"] });
+  store.setState({ position: [0], dirty: false });
+  vi.clearAllMocks();
+  root = createRoot(document.createElement("div"));
+  await act(async () => render(0));
+  await act(async () => trainer.start(false));
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+it.each(["stop", "chapter", "close"])(
+  "invalidates a pending opponent reply on %s",
+  async (action) => {
+    const original = store.getState();
+    const old = trainer.board!;
+    await act(async () => old.play("e4"));
+    expect(trainer.session?.run.phase).toBe("opponent");
+    if (action === "stop") await act(async () => trainer.stop());
+    if (action === "chapter") await act(async () => render(1));
+    if (action === "close") await act(async () => root.unmount());
+    await act(async () => {
+      old.play("e4");
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    expect(playSound).toHaveBeenCalledTimes(1);
+    expect(saveReview).not.toHaveBeenCalled();
+    expect(store.getState()).toBe(original);
+    expect(action === "close" || !trainer.session).toBe(true);
+  },
+);
+it("consumes a correct prompt and its rating exactly once, ignoring stale input", async () => {
+  const move = trainer.board!.play;
+  await act(async () => {
+    move("e4");
+    move("e4");
+  });
+  expect(trainer.board?.node.san).toBe("e4");
+  expect(trainer.board?.unlocked).toBe(false);
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(499);
+  });
+  expect(trainer.board?.node.san).toBe("e4");
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(1);
+  });
+  expect(trainer.board?.node.san).toBe("c5");
+  await act(async () => trainer.board!.play("Nf3"));
+  expect(trainer.session?.run.phase).toBe("rate");
+  const rate = trainer.rate;
+  await act(async () => {
+    rate(3);
+    rate(4);
+  });
+  expect(saveReview).toHaveBeenCalledTimes(1);
+  expect(playSound).toHaveBeenCalledTimes(3);
+  expect(trainer.stats).toMatchObject({ Practiced: 1, correct: 1, Unseen: 0 });
+  expect(store.getState().dirty).toBe(false);
+  expect(store.getState().position).toEqual([0]);
+});
+it("keeps failed reviews retryable if persistent storage rejects the write", async () => {
+  vi.mocked(saveReview).mockRejectedValueOnce(new Error("full"));
+  await act(async () => trainer.board!.play("d4"));
+  expect(trainer.session?.error).toContain("full");
+  expect(trainer.stats.Unseen).toBe(1);
+  await act(async () => {
+    trainer.retrySave();
+  });
+  expect(trainer.session?.error).toBeUndefined();
+  expect(trainer.stats.incorrect).toBe(1);
+  expect(trainer.deck?.size).toBe(1);
+});

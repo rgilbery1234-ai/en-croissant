@@ -1,7 +1,7 @@
 import { type Color, makeUci } from "chessops";
 import { type Card, createEmptyCard, fsrs, type Grade, type RecordLog } from "ts-fsrs";
 import { indexRepertoire } from "@/utils/repertoireIndex";
-import { type TreeNode, treeIterator } from "@/utils/treeReducer";
+import type { TreeNode } from "@/utils/treeReducer";
 
 export type Settings = {
     start: "beginning" | "marked" | "current";
@@ -23,6 +23,7 @@ export type Line = {
     id: string;
     path: number[];
     nodes: TreeNode[];
+    anchor: TreeNode;
     start: number;
 };
 
@@ -45,13 +46,11 @@ export function lineText(line: Line, end = line.path.length, from = 0) {
 
 // Build once per chapter. Navigation to a new anchor only looks up its occurrences.
 // Index references to nodes, never copy an annotated tree into a training deck.
-export function lineCatalog(root: TreeNode, { keysByFen } = indexRepertoire(root)) {
+export function lineCatalog(root: TreeNode, { keysByFen, responses } = indexRepertoire(root)) {
     const occurrences = new Map<string, number[][]>();
-    for (const { node, position } of treeIterator(root)) {
-        const key = keysByFen.get(node.fen);
-        if (!key || !node.children.length) continue;
+    for (const { key, path } of responses) {
         const paths = occurrences.get(key) ?? [];
-        paths.push(position);
+        paths.push(path);
         occurrences.set(key, paths);
     }
     return { root, keysByFen, occurrences };
@@ -71,11 +70,12 @@ export function collectLines(
     catalog: ReturnType<typeof lineCatalog>,
     side: Color,
     anchor: number[],
+    mode: "practice" | "viewer" = "practice",
 ) {
     const { root, keysByFen, occurrences } = catalog;
     const selected = trace(root, anchor).at(-1);
     const key = selected && keysByFen.get(selected.fen);
-    if (!key) return [];
+    if (!key || !selected) return [];
     const starts = [anchor];
     // Only consult transpositions at the starting position. Never splice paths mid-line
     // or go backwards into the same repetition to manufacture a continuation.
@@ -86,10 +86,13 @@ export function collectLines(
         }
     }
     const lines = new Map<string, Line>();
+    // Two source paths can give different first answers to the exact same visible
+    // prompt. Prefer the selected occurrence, then the first compatible saved one.
+    const answers = new Map<string, string>();
     for (const start of starts) {
         const nodes = trace(root, start);
         const path = start.slice();
-        function walk(answered: boolean) {
+        function walk(answered: boolean, prefix: string) {
             const node = nodes[nodes.length - 1];
             if (!node.children.length) {
                 if (!answered) return;
@@ -102,23 +105,30 @@ export function collectLines(
                     lines.set(id, {
                         id,
                         nodes: nodes.slice(),
+                        anchor: selected!,
                         path: path.slice(),
                         start: start.length,
                     });
                 return;
             }
             const own = sideToMove(node) === side;
-            for (let i = 0; i < (own ? 1 : node.children.length); i++) {
+            const firstOnly = own && mode === "practice";
+            for (let i = 0; i < (firstOnly ? 1 : node.children.length); i++) {
                 const child = node.children[i];
                 if (!child.move || !child.san || !keysByFen.get(child.fen)) continue;
+                if (firstOnly && starts.length > 1) {
+                    const expected = answers.get(prefix);
+                    if (expected && expected !== child.san) continue;
+                    answers.set(prefix, child.san);
+                }
                 path.push(i);
                 nodes.push(child);
-                walk(answered || own);
+                walk(answered || own, starts.length > 1 ? prefix + " " + child.san : "");
                 nodes.pop();
                 path.pop();
             }
         }
-        walk(false);
+        walk(false, "");
     }
     return Array.from(lines.values());
 }

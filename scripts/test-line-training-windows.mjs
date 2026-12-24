@@ -125,14 +125,14 @@ export async function testLineTraining({
   await sleep(350);
   await js(() => {
     window.testBoard = document.querySelector("#left cg-board");
-    window.frames = [];
+    window.lineFrames = [];
     function frame(t) {
-      if (!window.frames || window.frames.length > 400) return;
+      if (!window.lineFrames || window.lineFrames.length > 400) return;
       const pieces = Array.from(window.testBoard.querySelectorAll("piece.pawn"));
       const piece = (keys) => pieces.find((p) => keys.includes(p.cgKey) && !p.cgFading);
       const white = piece(["e2", "e4"]);
       const black = piece(["e7", "e5"]);
-      window.frames.push([
+      window.lineFrames.push([
         Math.round(t),
         white?.cgKey,
         black?.cgKey,
@@ -143,12 +143,13 @@ export async function testLineTraining({
     }
     requestAnimationFrame(frame);
   });
+  await wait(() => window.lineFrames?.length >= 2, "initial animation frame");
   await move("e2", "e4");
   await boardAt(large.mainFens[2]);
   await sleep(350);
   const samples = await js(() => {
-    const frames = window.frames;
-    window.frames = null;
+    const frames = window.lineFrames;
+    window.lineFrames = null;
     return {
       frames,
       mounted: window.testBoard === document.querySelector("#left cg-board"),
@@ -239,6 +240,7 @@ export async function testLineTraining({
     location.reload();
     return true;
   });
+  await sleep(1000);
   await top("practice");
   await top("train");
   await select("marked");
@@ -279,7 +281,9 @@ export async function testLineTraining({
   await boardAt(pieces(fen("e4")));
   await move("c7", "c6", true);
   await boardAt(pieces(fen("e4 c6 d4")));
+  await phase("user");
   await move("d7", "d5");
+  await phase("failed");
   await text("Rated Again");
   const learning = (await records()).at(-1);
   assert.equal(learning.log.rating, 1);
@@ -289,16 +293,62 @@ export async function testLineTraining({
   assert.equal(readFileSync(black.path, "utf8"), blackSource);
   report.blackLine = { learning: true, drag: true, cancel: true };
 
-  const shortSource = '[Event "Full position practice"]\n\n1. e4 *\n';
+  const shortSource = '[Event "Full position practice"]\n\n1. e4 e5 2. Nf3 *\n';
   const short = await openRepertoire(documents, "Full position practice", shortSource);
   await top("train");
   await text("Start Practice");
   const prior = await readLocal(short.deckKey);
-  await click('#topRight button[aria-label][title]:not([aria-label="Practise All Lines"])');
+  await click('#topRight button[aria-label="Practice Full Repertoire"]');
   await text("Make your move");
-  await move("e2", "e4");
+  await boardAt(pieces(fen("e4 e5")));
+  await move("g1", "f3");
   await text("Start Practice");
   assert.deepEqual(await readLocal(short.deckKey), prior);
   assert.equal(readFileSync(short.path, "utf8"), shortSource);
   report.fullRepertoire = true;
+}
+
+// The preceding Build test has visited this fork in the 10-game fixture.
+// Observe native search events without substituting data or touching the index.
+export async function testLineWeights({
+  js,
+  wait,
+  documents,
+  openRepertoire,
+  top,
+  clickText,
+  report,
+}) {
+  const source =
+    '[Event "Frequency"]\n[Start "[0,0,0,0,0]"]\n\n1. Nf3 d5 2. g3 Nf6 3. Bg2 e6 (3... c5 4. O-O) 4. O-O *\n';
+  const file = await openRepertoire(documents, "Line frequency", source);
+  await top("train");
+  await js(async () => {
+    const tauri = window.__TAURI_INTERNALS__;
+    window.weightProfiles = [];
+    const handler = tauri.transformCallback(({ payload }) => {
+      if (payload[0].endsWith(":line-weights")) window.weightProfiles.push(payload[1]);
+    });
+    await tauri.invoke("plugin:event|listen", {
+      event: "search_profile",
+      handler,
+      target: { kind: "Any" },
+    });
+  });
+  await clickText("#topRight button", "Line options");
+  await wait(() => {
+    const select = [...document.querySelectorAll("#topRight select")].find((el) =>
+      [...el.options].some((o) => o.value === "database"),
+    );
+    if (!select) return false;
+    select.value = "database";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    return true;
+  }, "enable database frequency");
+  await wait(() => window.weightProfiles.length > 0, "line practice reference lookup");
+  const profile = await js(() => window.weightProfiles[0]);
+  assert.equal(profile.purpose, "prefetch-cached");
+  assert.notEqual(profile.source, "scan");
+  assert.equal(readFileSync(file.path, "utf8"), source);
+  report.databaseWeighting = profile;
 }

@@ -81,6 +81,12 @@ export function useLineTraining(enabled: boolean, file: string, chapter: number)
     );
     const weights = useLineWeights(lines, side, enabled && settings.method === "database");
     const [viewer, showViewer] = useState(false);
+    // Explanatory variations stay out of both automatic queues. Only enumerate
+    // them when the user explicitly requests the read-only list.
+    const listed = useMemo(
+        () => (viewer && catalog ? collectLines(catalog, side, anchor, "viewer") : []),
+        [catalog, side, anchor, viewer],
+    );
     const [lineStatsSelected, selectStats] = useState(false);
     const [deck, setDeck] = useState<Deck>();
     const [error, setError] = useState("");
@@ -117,7 +123,9 @@ export function useLineTraining(enabled: boolean, file: string, chapter: number)
                 if (!cancelled) setError("Could not open line progress. Reopen Practice to retry.");
             },
         );
-        const timer = setInterval(() => setNow(Date.now()), 15000);
+        const timer = setInterval(() => {
+            if (!live.current) setNow(Date.now());
+        }, 15000);
         return () => {
             cancelled = true;
             clearInterval(timer);
@@ -181,7 +189,7 @@ export function useLineTraining(enabled: boolean, file: string, chapter: number)
     useHotkeys(
         "1,2,3,4",
         (e) => {
-            if (!e.repeat) rate(Number(e.key) as Grade);
+            if (!e.repeat && /^[1-4]$/.test(e.key)) rate(Number(e.key) as Grade);
         },
         { enabled: session?.run.phase === "rate" },
         [session, deck],
@@ -208,7 +216,6 @@ export function useLineTraining(enabled: boolean, file: string, chapter: number)
         if (session?.run.phase !== "opponent") return;
         const timer = setTimeout(() => opponentMove(session), settings.delay);
         return () => clearTimeout(timer);
-        // Do not restart a scheduled move on a clock tick or engine render.
     }, [session, settings.delay]);
 
     function hint(solution: boolean) {
@@ -224,7 +231,11 @@ export function useLineTraining(enabled: boolean, file: string, chapter: number)
 
     const run = session?.run;
     const board = run
-        ? { node: run.line.nodes[run.ply], unlocked: run.phase === "user", play }
+        ? {
+              node: run.ply === run.line.start ? run.line.anchor : run.line.nodes[run.ply],
+              unlocked: run.phase === "user",
+              play,
+          }
         : null;
     return {
         settings,
@@ -232,6 +243,7 @@ export function useLineTraining(enabled: boolean, file: string, chapter: number)
         marked,
         scope,
         lines,
+        listed,
         deck,
         stats,
         error,

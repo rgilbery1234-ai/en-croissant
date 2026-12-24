@@ -299,6 +299,11 @@ try {
   assert.equal(readFileSync(white.path, "utf8"), whiteSource);
   report.whiteCoverage = { percent: 60, nextGap: "c5", biggestGap: "c5", pgnPreserved: true };
 
+  if (report.version === "0.16.8") {
+    const { testLineWeights } = await import("./test-line-training-windows.mjs");
+    await testLineWeights({ js, wait, documents, openRepertoire, top, clickText, report });
+  }
+
   const blackSource =
     '[Event "Black coverage"]\n[Orientation "black"]\n[Start "[1,0,0,0,0]"]\n\n' +
     "1. Nf3 (1. g3 d5 2. Nf3 Nf6 3. Bg2) d5 2. g3 Nf6 3. Bg2 e6 4. O-O *\n";
