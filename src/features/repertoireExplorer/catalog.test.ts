@@ -4,8 +4,18 @@ import { makeFen } from "chessops/fen";
 import { makeSan, parseSan } from "chessops/san";
 import { describe, expect, it } from "vitest";
 import { collectLines, lineCatalog } from "@/features/lineTraining/lines";
+import { getPGN } from "@/utils/chess";
 import { createNode, defaultTree, getNodeAtPath } from "@/utils/treeReducer";
-import { branchLines, displayChildren, indexChapter, matches, readOpenings } from "./catalog";
+import { displayChapterTitle, type HierarchyRow, simplifiedHierarchy } from "./hierarchy";
+import { openings as openingBook } from "./openings";
+import {
+    type Entry,
+    branchLines,
+    displayChildren,
+    indexChapter,
+    matches,
+    readOpenings,
+} from "./catalog";
 
 const openings = readOpenings([
     "eco\tname\tpgn\nC00\tFrench Defense\t1. e4 e6\nC15\tFrench Defense: Winawer Variation\t1. e4 e6 2. d4 d5 3. Nc3 Bb4",
@@ -129,5 +139,132 @@ describe("repertoire explorer", () => {
         expect(second).not.toBe(first);
         expect(matches(second.leaves[0], "explanatory")).toBe(true);
         expect(first.leaves[0].id).toBe(second.leaves[0].id);
+    });
+});
+
+describe("simplified opening hierarchy", () => {
+    const subtree = (row: HierarchyRow): HierarchyRow[] => [row, ...row.children.flatMap(subtree)];
+    const project = (
+        sequences: string[],
+        customName = (_: Entry): string | undefined => undefined,
+    ) => {
+        const tree = fixture(sequences);
+        tree.headers.event = "";
+        const model = indexChapter({ ...tree, openings: openingBook });
+        return { tree, model, outline: simplifiedHierarchy(model, { customName }) };
+    };
+
+    it.each([
+        ["French Defense", "e4 e6 d4 d5 Nc3 Bb4 e5", ["c5 a3", "Ne7 a3"]],
+        ["Sicilian Defense", "e4 c5 Nf3 d6 d4 cxd4 Nxd4 Nf6 Nc3", ["a6 Be3", "g6 Be3"]],
+        ["Ruy Lopez", "e4 e5 Nf3 Nc6 Bb5 a6 Ba4 Nf6 O-O", ["Be7 Re1", "Nxe4 Re1"]],
+    ] as const)(
+        "folds the shared opening before the first genuine fork in %s",
+        (name, prefix, continuations) => {
+            const { tree, model, outline } = project(
+                continuations.map((moves) => prefix + " " + moves),
+            );
+            expect(outline.name).toContain(name);
+            expect(displayChapterTitle(model)).toContain(name);
+            expect(tree.headers.event).toBe("");
+            expect(outline.entry).toBe(model.tree);
+            expect(outline.children).toHaveLength(2);
+            expect(subtree(outline).filter((row) => row.children.length > 0)).toEqual([outline]);
+            expect(subtree(outline).flatMap((row) => row.entry.lineId ?? [])).toEqual(
+                model.leaves.map((leaf) => leaf.lineId),
+            );
+            expect(displayChildren(model.tree)[0].name).toBe("King's Pawn Game");
+        },
+    );
+
+    it("uses the opening reached on a sole line while keeping its trainable leaf", () => {
+        const { outline, model } = project(["e4 e6"]);
+        expect(outline.name).toBe("French Defense");
+        expect(outline.children).toHaveLength(1);
+        expect(outline.children[0].entry.lineId).toBe(model.leaves[0].lineId);
+    });
+
+    it("keeps distinct openings and disambiguates branches with similar labels", () => {
+        const { model, outline } = project([
+            "e4 e6 d4 d5 Nc3 Bb4 e5 c5 a3",
+            "e4 c5 Nf3 d6 d4 cxd4",
+            "e4 e5 Nf3 Nc6 Bb5 a6",
+            "d4 d5 c4 e6 Nc3 Nf6",
+        ]);
+        const rows = subtree(outline);
+        expect(rows.filter((row) => row.entry.lineId)).toHaveLength(4);
+        expect(rows.map((row) => row.name).join(" ")).toMatch(
+            /French Defense.*Sicilian Defense.*Ruy Lopez/,
+        );
+        expect(outline.children).toHaveLength(2);
+        for (const row of rows) {
+            expect(model.byId.get(row.entry.id)).toBe(row.entry);
+            expect(new Set(row.children.map((child) => child.name)).size).toBe(row.children.length);
+        }
+    });
+
+    it("pins custom and revealed positions while reusing their original training identifiers", () => {
+        const { tree, model } = project([
+            "e4 e6 d4 d5 Nc3 Bb4 e5 c5 a3",
+            "e4 e6 d4 d5 Nc3 Bb4 e5 Ne7 a3",
+        ]);
+        const named = model.byPath.get("0,0,0")!;
+        const revealed = model.byPath.get("0,0,0,0,0")!;
+        const outline = simplifiedHierarchy(model, {
+            customName: (entry) => (entry === named ? "My French checkpoint" : undefined),
+            reveal: revealed.id,
+        });
+        const rows = subtree(outline);
+        expect(rows.find((row) => row.entry === named)?.name).toBe("My French checkpoint");
+        expect(rows.some((row) => row.entry === revealed)).toBe(true);
+        const ids = (entry: Entry) => branchLines(tree.root, model, entry).map((line) => line.id);
+        expect(ids(named)).toEqual(ids(model.tree));
+        expect(ids(revealed)).toEqual(ids(model.tree));
+        expect(model.byId.get(named.id)).toBe(named);
+    });
+
+    it("removes repeated 54-line groups and preserves a large annotated repertoire", () => {
+        const prefix = "e4 e6 d4 d5 Nc3 Bb4 e5 c5 a3";
+        const board = Chess.default();
+        for (const san of prefix.split(" ")) board.play(parseSan(board, san)!);
+        const legal = (pos: Chess) =>
+            [...pos.allDests()].flatMap(([from, dests]) => [...dests].map((to) => ({ from, to })));
+        const continuations = legal(board).flatMap((move) => {
+            const next = board.clone();
+            next.play(move);
+            return legal(next).map((reply) => `${makeSan(board, move)} ${makeSan(next, reply)}`);
+        });
+        for (const count of [54, 500]) {
+            const tree = fixture(
+                continuations.slice(0, count).map((moves) => prefix + " " + moves),
+            );
+            tree.headers.event = "";
+            getNodeAtPath(tree.root, Array(8).fill(0)).comment = "Shared annotated position";
+            const pgn = () =>
+                getPGN(tree.root, {
+                    headers: tree.headers,
+                    glyphs: true,
+                    comments: true,
+                    variations: true,
+                    extraMarkups: true,
+                });
+            const before = pgn();
+            const model = indexChapter({ ...tree, openings: openingBook });
+            const outline = simplifiedHierarchy(model, { customName: () => undefined });
+            const rows = subtree(outline);
+            expect(model.leaves).toHaveLength(count);
+            expect(outline.name).toContain("Winawer");
+            expect(
+                rows.filter(
+                    (row) => row.children.length && row.entry.end - row.entry.start === count,
+                ),
+            ).toEqual([outline]);
+            expect(rows.filter((row) => row.entry.lineId)).toHaveLength(count);
+            expect(
+                model.leaves.filter((leaf) => matches(leaf, "shared annotated position")),
+            ).toHaveLength(count);
+            expect(before).toContain("{Shared annotated position}");
+            expect(pgn()).toBe(before);
+        }
     });
 });

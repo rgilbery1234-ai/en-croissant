@@ -14,6 +14,7 @@ export type Entry = {
     children: Entry[];
     name: string;
     eco?: string;
+    opening?: Opening;
     note: string;
     positionKey?: string;
     start: number;
@@ -127,6 +128,7 @@ export const indexChapter = memoize(
                         : labelMove(previous, node)
                     : chapterLabel || chapterTitle,
                 eco: opening?.eco ?? rootEco,
+                opening,
                 note,
                 positionKey,
                 start: leaves.length,
@@ -193,16 +195,27 @@ export const indexChapter = memoize(
             return entry;
         }
         const tree = walk(root, [], "", "", "", "", -1, false);
-        return { tree, chapterTitle, side, byId, byPath, byPosition, leaves, annotated };
+        return {
+            tree,
+            chapterTitle,
+            chapterLabel,
+            side,
+            byId,
+            byPath,
+            byPosition,
+            leaves,
+            annotated,
+        };
     },
 );
 
 // Collapse stretches of unnamed, unbranched moves. Positions remain addressable
 // for search, bookmarks, the active board highlight and the transposition view.
-export function displayChildren(entry: Entry, reveal?: string) {
+export function displayChildren(entry: Entry, reveal?: string, named?: (entry: Entry) => boolean) {
     return entry.children.map((child) => {
         while (
             child.id !== reveal &&
+            !named?.(child) &&
             child.children.length === 1 &&
             child.name === child.notation.split(" ").at(-1)
         ) {

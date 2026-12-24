@@ -53,3 +53,9 @@ A separate run closed Chessora normally and reopened the repertoire in a new pro
 
 - Expanded opening hierarchy with line and due counts. [Desktop screenshot](screenshots/repertoire-explorer-0169/hierarchy.png)
 - Comment search in the compact Windows window. [Search screenshot](screenshots/repertoire-explorer-0169/search.png)
+
+## Simplified hierarchy in v0.16.10
+
+The Explorer options menu offers **Simplified** and **Detailed**. Simplified is the default. It folds a single-child stretch when every position in it contains the same saved lines. It retains a meaningful opening name and offers expansion at the first genuine fork. Custom group names and positions selected from search, bookmarks or the transposition view can still appear as separate rows. Detailed restores the earlier opening hierarchy. Chessora remembers the selected mode in the application profile.
+
+For a chapter labelled **Untitled chapter**, Explorer uses a detected opening name when the opening reference has a match for the moves shared by the chapter. A mixed or unclassified chapter can retain its existing title. Grouping changes the displayed outline only. Existing PGN positions, saved move orders, statistics and FSRS identifiers remain available through their original records.

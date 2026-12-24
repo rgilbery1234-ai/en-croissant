@@ -42,10 +42,12 @@ import {
   prepareSearch,
   normalize,
 } from "./catalog";
+import { displayChapterTitle, type HierarchyRow, simplifiedHierarchy } from "./hierarchy";
 import { openings } from "./openings";
 import {
   emptyPreferences,
   explorerPreferences,
+  hierarchyModeAtom,
   locationKey,
   type Preferences,
 } from "./preferences";
@@ -54,7 +56,7 @@ import classes from "./Explorer.module.css";
 
 export type ExplorerAction = "study" | "line" | "branch" | "due";
 type Source = { chapter: number; model: Chapter; deck?: Deck };
-type Row = { source: Source; entry: Entry; depth: number };
+type Row = { source: Source; entry: Entry; depth: number; projected?: HierarchyRow };
 const within = (a: number[], b: number[]) => a.length <= b.length && a.every((i, n) => b[n] === i);
 const filters = [
   "All variations",
@@ -94,6 +96,7 @@ export default function Explorer({
   const headers = useStore(store, (s) => s.headers);
   const position = useStore(store, (s) => s.position);
   const current = useMemo(() => indexChapter({ root, headers, openings }), [root, headers]);
+  const [hierarchyMode, setHierarchyMode] = useAtom(hierarchyModeAtom);
   const [allPrefs, save] = useAtom(explorerPreferences);
   const prefs = allPrefs[file.path] ?? emptyPreferences;
   const update = (fn: (prev: Preferences) => Preferences, path = file.path) =>
@@ -297,7 +300,12 @@ export default function Explorer({
       }),
       sourceFile.path,
     );
-  const nameOf = (row: Row) => sourcePrefs.names[keyFor(row.source, row.entry)] ?? row.entry.name;
+  const nameOf = (row: Row) =>
+    row.projected?.name ||
+    sourcePrefs.names[keyFor(row.source, row.entry)]?.trim() ||
+    (row.entry === row.source.model.tree && row.entry.name === "Untitled chapter"
+      ? displayChapterTitle(row.source.model)
+      : row.entry.name);
   const bookmarked = useMemo(
     () => new Set(sourcePrefs.bookmarks.map((b) => locationKey(b.chapter, b.id))),
     [sourcePrefs.bookmarks],
@@ -316,26 +324,47 @@ export default function Explorer({
     );
   }
 
+  const projections = useMemo(() => {
+    if (searching || hierarchyMode === "detailed") return undefined;
+    return new Map(
+      chapters.map((source) => [
+        source.chapter,
+        simplifiedHierarchy(source.model, {
+          customName: (entry) => sourcePrefs.names[locationKey(source.chapter, entry.id)],
+          reveal: revealed?.chapter === source.chapter ? revealed.id : undefined,
+        }),
+      ]),
+    );
+  }, [chapters, hierarchyMode, revealed, searching, sourcePrefs.names]);
+
   const rows = useMemo(() => {
     const out: Row[] = [];
     const match = prepareSearch(query);
     for (const source of chapters) {
-      function group(entry: Entry, depth: number) {
-        out.push({ source, entry, depth });
+      const customName = (entry: Entry) => sourcePrefs.names[keyFor(source, entry)];
+      const revealId = revealed?.chapter === source.chapter ? revealed.id : undefined;
+      function group(entry: Entry, depth: number, projected?: HierarchyRow) {
+        out.push({ source, entry, depth, projected });
         if (
           sourcePrefs.expanded[keyFor(source, entry)] ??
           sourcePrefs.chapterExpansion?.[source.chapter] ??
           depth === 0
         ) {
-          for (const child of displayChildren(
-            entry,
-            revealed?.chapter === source.chapter ? revealed.id : undefined,
-          ))
-            group(child, depth + 1);
+          if (projected) {
+            for (const child of projected.children) group(child.entry, depth + 1, child);
+          } else {
+            for (const child of displayChildren(
+              entry,
+              revealId,
+              (entry) => !!customName(entry)?.trim(),
+            )) {
+              group(child, depth + 1);
+            }
+          }
         }
       }
       if (!searching) {
-        group(source.model.tree, 0);
+        group(source.model.tree, 0, projections?.get(source.chapter));
         continue;
       }
       const candidates = target
@@ -395,6 +424,7 @@ export default function Explorer({
   }, [
     chapters,
     sourcePrefs,
+    projections,
     searching,
     filter,
     now,
@@ -515,7 +545,9 @@ export default function Explorer({
   const highlighted =
     sourceFile.path === file.path && !searching
       ? rows.findLastIndex(
-          (row) => row.source.chapter === chapter && within(row.entry.path, position),
+          (row) =>
+            row.source.chapter === chapter &&
+            within((row.projected?.first ?? row.entry).path, position),
         )
       : -1;
   const focusIndex = Math.max(
@@ -552,6 +584,14 @@ export default function Explorer({
               </ActionIcon>
             </Menu.Target>
             <Menu.Dropdown>
+              <Menu.Label>Opening hierarchy</Menu.Label>
+              <Menu.Item onClick={() => setHierarchyMode("simplified")}>
+                {hierarchyMode !== "detailed" ? "✓ Simplified" : "Simplified"}
+              </Menu.Item>
+              <Menu.Item onClick={() => setHierarchyMode("detailed")}>
+                {hierarchyMode === "detailed" ? "✓ Detailed" : "Detailed"}
+              </Menu.Item>
+              <Menu.Divider />
               <Menu.Item
                 onClick={() => {
                   clearSearch();
@@ -742,7 +782,7 @@ export default function Explorer({
               const row = rows[item.index];
               const { entry, source, depth } = row;
               const key = keyFor(source, entry);
-              const group = entry.children.length > 0;
+              const group = (row.projected?.children ?? entry.children).length > 0;
               const initialExpansion =
                 sourcePrefs.chapterExpansion?.[source.chapter] ?? depth === 0;
               const expanded = sourcePrefs.expanded[key] ?? initialExpansion;
@@ -825,8 +865,9 @@ export default function Explorer({
                     </Text>
                     <Text size="xs" c="dimmed" truncate title={entry.notation}>
                       {[
-                        entry.eco,
-                        searching && `${source.chapter + 1}. ${source.model.chapterTitle}`,
+                        row.projected?.opening,
+                        row.projected?.eco ?? entry.eco,
+                        searching && `${source.chapter + 1}. ${displayChapterTitle(source.model)}`,
                         group && !searching && `${entry.end - entry.start} lines`,
                         group && source.deck && `${due} due · ${practiced} practised`,
                         entry.lineId &&

@@ -24,3 +24,11 @@ export const explorerPreferences = atomWithStorage<Record<string, Preferences>>(
 );
 
 export const locationKey = (chapter: number, id: string) => JSON.stringify([chapter, id]);
+
+// Keep existing Explorer profile data readable in earlier releases.
+export const hierarchyModeAtom = atomWithStorage<import("./hierarchy").HierarchyMode>(
+    "repertoire-explorer-hierarchy-v1",
+    "simplified",
+    undefined,
+    { getOnInit: true },
+);
