@@ -978,7 +978,9 @@ public static class ChessoraDialog {
   [DllImport("user32.dll", CharSet=CharSet.Unicode)]
   static extern IntPtr FindWindow(string cls, string title);
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
-  [DllImport("user32.dll")] static extern IntPtr GetDlgItem(IntPtr window, int id);
+  private delegate bool Visitor(IntPtr handle, IntPtr param);
+  [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr window, Visitor visitor, IntPtr arg);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder cls, int len);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr window, uint msg, int len, StringBuilder text);
   [DllImport("user32.dll")] static extern bool PostMessage(IntPtr window, uint msg, IntPtr w, IntPtr l);
   public static string Confirm(uint expected) {
@@ -987,17 +989,22 @@ public static class ChessoraDialog {
     uint pid;
     GetWindowThreadProcessId(prompt, out pid);
     if (pid != expected) return "different process";
-    foreach (int id in new [] { 6, 1 }) {
-      IntPtr button = GetDlgItem(prompt, id);
-      if (button == IntPtr.Zero) continue;
+    string result = "buttons:";
+    EnumChildWindows(prompt, (button, unused) => {
+      StringBuilder kind = new StringBuilder(100);
+      GetClassName(button, kind, kind.Capacity);
+      if (!kind.ToString().Equals("Button", StringComparison.OrdinalIgnoreCase)) return true;
       StringBuilder text = new StringBuilder(100);
       SendMessage(button, 13, text.Capacity, text);
-      string label = text.ToString().Replace("&", "");
-      if (label == "Yes" || label == "OK") {
-        if (PostMessage(button, 0x00F5, IntPtr.Zero, IntPtr.Zero)) return "approved";
+      string label = text.ToString().Replace("&", "").Trim();
+      result += " [" + label + "]";
+      if ((label == "Yes" || label == "OK") && PostMessage(button, 0x00F5, IntPtr.Zero, IntPtr.Zero)) {
+        result = "approved";
+        return false;
       }
-    }
-    return "no matching button";
+      return true;
+    }, IntPtr.Zero);
+    return result;
   }
 }
 '@
