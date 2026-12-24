@@ -1,0 +1,228 @@
+import { makeUci } from "chessops";
+import { INITIAL_FEN } from "chessops/fen";
+import { memoize } from "proxy-memoize";
+import { collectLines, type Line, lineCatalog, sideToMove } from "@/features/lineTraining/lines";
+import { ANNOTATION_INFO } from "@/utils/annotation";
+import { indexRepertoire } from "@/utils/repertoireIndex";
+import type { GameHeaders, TreeNode } from "@/utils/treeReducer";
+
+export type Opening = { name: string; eco: string };
+export type Entry = {
+    id: string;
+    path: number[];
+    parent?: Entry;
+    children: Entry[];
+    name: string;
+    eco?: string;
+    note: string;
+    positionKey?: string;
+    start: number;
+    end: number;
+    line?: Line;
+    manual: boolean;
+    search: string;
+    moves: string;
+    notation: string;
+};
+
+export type Chapter = ReturnType<typeof indexChapter>;
+export const normalize = (text: string) =>
+    text.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase();
+export const normalizeMoves = (text: string) =>
+    normalize(text)
+        .replace(/\d+\s*\.+/g, " ")
+        .replace(/0-0(-0)?/g, (m) => m.replace(/0/g, "o"))
+        .replace(/[!?+#]/g, "")
+        .trim()
+        .replace(/\s+/g, " ");
+const initialPosition = INITIAL_FEN.split(" ").slice(0, 4).join(" ");
+
+export function readOpenings(sources: string[]) {
+    const openings = new Map<string, Opening>();
+    for (const source of sources) {
+        for (const row of source.split(/\r?\n/).slice(1)) {
+            const [eco, name, moves] = row.split("\t");
+            if (moves && name) openings.set(normalizeMoves(moves), { name, eco });
+        }
+    }
+    return openings;
+}
+
+function labelMove(parent: TreeNode, node: TreeNode) {
+    const [, turn, , , , number] = parent.fen.split(" ");
+    return `${number ?? "1"}${turn === "b" ? "..." : "."}${node.san}`;
+}
+
+export const indexChapter = memoize(
+    ({
+        root,
+        headers,
+        openings,
+    }: {
+        root: TreeNode;
+        headers: GameHeaders;
+        openings: ReadonlyMap<string, Opening>;
+    }) => {
+        const index = indexRepertoire(root);
+        const side = headers.orientation ?? "white";
+        const lines = collectLines(lineCatalog(root, index), side, [], "viewer");
+        const byLine = new Map(lines.map((line) => [line.path.join(","), line]));
+        const byId = new Map<string, Entry>();
+        const byPath = new Map<string, Entry>();
+        const byPosition = new Map<string, Entry[]>();
+        const leaves: Entry[] = [];
+        const annotated: Entry[] = [];
+        const chapterTitle =
+            [headers.event, headers.other?.Chapter, headers.other?.Title].find(
+                (title) => title && title !== "?",
+            ) ||
+            [headers.white, headers.black].filter((name) => name && name !== "?").join(" – ") ||
+            "Untitled chapter";
+        const rootKey = index.keysByFen.get(root.fen);
+        const rootOpening = headers.other?.Opening;
+        const rootEco = headers.eco || headers.other?.ECO;
+        const chapterLabel = [rootOpening, headers.other?.Variation].filter(Boolean).join(": ");
+        const standard = rootKey === initialPosition;
+
+        function walk(
+            node: TreeNode,
+            path: number[],
+            uci: string,
+            moves: string,
+            notation: string,
+            notes: string,
+            manual: boolean,
+            inherited?: Opening,
+            parent?: Entry,
+            previous?: TreeNode,
+        ): Entry {
+            const found = (standard && moves && openings.get(moves)) || undefined;
+            const opening = found ?? inherited;
+            const openingChanged = found && found.name !== inherited?.name;
+            const positionKey = index.keysByFen.get(node.fen);
+            const note = normalize(
+                [
+                    node.comment,
+                    ...node.annotations.flatMap((annotation) => [
+                        annotation,
+                        "$" + ANNOTATION_INFO[annotation].nag,
+                        ANNOTATION_INFO[annotation].name,
+                    ]),
+                ]
+                    .join(" ")
+                    .trim(),
+            );
+            const entry: Entry = {
+                id: JSON.stringify([rootKey ?? root.fen, uci]),
+                path,
+                parent,
+                children: [],
+                name: previous
+                    ? openingChanged
+                        ? found.name
+                        : labelMove(previous, node)
+                    : chapterLabel || chapterTitle,
+                eco: opening?.eco ?? rootEco,
+                note,
+                positionKey,
+                start: leaves.length,
+                end: leaves.length,
+                line: byLine.get(path.join(",")),
+                manual,
+                search: "",
+                moves,
+                notation,
+            };
+            byId.set(entry.id, entry);
+            byPath.set(path.join(","), entry);
+            if (positionKey) {
+                let occurrences = byPosition.get(positionKey);
+                if (!occurrences) byPosition.set(positionKey, (occurrences = []));
+                occurrences.push(entry);
+            }
+            if (note && node.children.length) annotated.push(entry);
+            const nextNotes = note ? `${notes} ${note}` : notes;
+            entry.search = normalize(
+                [
+                    chapterTitle,
+                    chapterLabel,
+                    rootEco,
+                    opening?.name,
+                    entry.eco,
+                    nextNotes,
+                    notation,
+                    entry.name,
+                ]
+                    .filter(Boolean)
+                    .join(" "),
+            );
+            if (!node.children.length && path.length) {
+                entry.name = openingChanged ? entry.name : opening?.name || entry.name;
+                leaves.push(entry);
+            }
+            const ownMove = sideToMove(node) === side;
+            for (const [i, child] of node.children.entries()) {
+                if (!child.move || !child.san) continue;
+                const label = labelMove(node, child);
+                const childEntry = walk(
+                    child,
+                    [...path, i],
+                    `${uci} ${makeUci(child.move)}`.trim(),
+                    `${moves} ${normalizeMoves(child.san)}`.trim(),
+                    `${notation} ${label}`.trim(),
+                    nextNotes,
+                    manual || (ownMove && i !== 0),
+                    opening,
+                    entry,
+                    node,
+                );
+                entry.children.push(childEntry);
+            }
+            entry.end = leaves.length;
+            return entry;
+        }
+        const tree = walk(root, [], "", "", "", "", false);
+        return { tree, chapterTitle, side, byId, byPath, byPosition, leaves, annotated };
+    },
+);
+
+// Collapse stretches of unnamed, unbranched moves. Positions remain addressable
+// for search, bookmarks, the active board highlight and the transposition view.
+export function displayChildren(entry: Entry, reveal?: string) {
+    return entry.children.map((child) => {
+        while (
+            child.id !== reveal &&
+            child.children.length === 1 &&
+            child.name === child.notation.split(" ").at(-1)
+        ) {
+            child = child.children[0];
+        }
+        return child;
+    });
+}
+
+export function matches(entry: Entry, query: string, alias = "") {
+    if (!query.trim()) return true;
+    const words = normalize(query).trim().split(/\s+/);
+    const text = `${entry.search} ${normalize(alias)}`;
+    const sequence = normalizeMoves(query);
+    return (
+        words.every((word) => text.includes(word)) || (!!sequence && entry.moves.includes(sequence))
+    );
+}
+
+export function branchLines(chapter: Chapter, entry: Entry) {
+    return chapter.leaves.slice(entry.start, entry.end).flatMap((leaf) => {
+        const line = leaf.line;
+        if (!line) return [];
+        // The chosen branch is explicit. Below it use the existing first-saved
+        // response rule without changing the line's starting offset or FSRS ID.
+        const followsBranch = line.path.every(
+            (choice, ply) =>
+                ply < entry.path.length ||
+                choice === 0 ||
+                sideToMove(line.nodes[ply]) !== chapter.side,
+        );
+        return followsBranch ? [line] : [];
+    });
+}

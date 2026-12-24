@@ -80,7 +80,9 @@ export function useLineTraining(enabled: boolean, file: string, chapter: number)
         () => (catalog ? collectLines(catalog, side, anchor) : []),
         [catalog, side, anchor],
     );
-    const weights = useLineWeights(lines, side, enabled && settings.method === "database");
+    const [branchPool, setBranchPool] = useState<Line[]>();
+    const activeLines = branchPool ?? lines;
+    const weights = useLineWeights(activeLines, side, enabled && settings.method === "database");
     const [viewer, showViewer] = useState(false);
     // Explanatory variations stay out of both automatic queues. Only enumerate
     // them when the user explicitly requests the read-only list.
@@ -89,10 +91,14 @@ export function useLineTraining(enabled: boolean, file: string, chapter: number)
         [catalog, side, anchor, viewer],
     );
     const [lineStatsSelected, selectStats] = useState(false);
-    const [deck, setDeck] = useState<Deck>();
+    const [loaded, setLoaded] = useState<{ scope: string; cards: Deck }>();
+    const deck = loaded?.scope === scope ? loaded.cards : undefined;
     const [error, setError] = useState("");
     const [now, setNow] = useState(Date.now);
-    const stats = useMemo(() => lineStats(lines, deck ?? empty, now), [lines, deck, now]);
+    const stats = useMemo(
+        () => lineStats(activeLines, deck ?? empty, now),
+        [activeLines, deck, now],
+    );
     const [session, setSession] = useState<Session>();
     const live = useRef<Session | undefined>(undefined);
 
@@ -103,6 +109,7 @@ export function useLineTraining(enabled: boolean, file: string, chapter: number)
     }
     useLayoutEffect(() => {
         setSession(undefined);
+        setBranchPool(undefined);
         showViewer(false);
         return () => {
             live.current = undefined;
@@ -111,12 +118,12 @@ export function useLineTraining(enabled: boolean, file: string, chapter: number)
     useEffect(() => {
         if (!enabled) return;
         let cancelled = false;
-        setDeck(undefined);
+        setLoaded(undefined);
         setError("");
         loadDeck(scope).then(
             (cards) => {
                 if (!cancelled) {
-                    setDeck(cards);
+                    setLoaded({ scope, cards });
                     setNow(Date.now());
                 }
             },
@@ -137,12 +144,15 @@ export function useLineTraining(enabled: boolean, file: string, chapter: number)
         const line = chooseLine(pool, side, settings.method, deck ?? empty, weights);
         return { run: begin(line, side), remaining: pool.filter((l) => l !== line) };
     }
-    function start(all: boolean, individual?: Line) {
-        if (!deck || live.current) return;
-        const pool = individual
-            ? [individual]
-            : lines.filter((l) => all || status(deck.get(l.id)) !== "Practiced");
+    function start(all: boolean, individual?: Line, branch?: { lines: Line[]; dueOnly: boolean }) {
+        if (!enabled || !deck || live.current) return;
+        const pool = branch
+            ? branch.lines.filter((l) => !branch.dueOnly || status(deck.get(l.id)) === "Due")
+            : individual
+              ? [individual]
+              : lines.filter((l) => all || status(deck.get(l.id)) !== "Practiced");
         if (!pool.length) return;
+        setBranchPool(branch?.lines);
         showViewer(false);
         selectStats(true);
         update({
@@ -157,6 +167,7 @@ export function useLineTraining(enabled: boolean, file: string, chapter: number)
     function advance(current: Session) {
         if (current.number >= current.total || !current.remaining.length) {
             update();
+            setBranchPool(undefined);
         } else update({ ...current, ...pick(current.remaining), number: current.number + 1 });
     }
     async function persist(current: Session, result: Review) {
@@ -169,7 +180,11 @@ export function useLineTraining(enabled: boolean, file: string, chapter: number)
             return;
         }
         if (live.current !== pending) return;
-        setDeck((old) => new Map(old).set(result.record.id, result.entry));
+        setLoaded((old) =>
+            old?.scope === scope
+                ? { scope, cards: new Map(old.cards).set(result.record.id, result.entry) }
+                : old,
+        );
         setNow(Date.now());
         const { lastFailed } = result.entry;
         const saved = {
@@ -244,7 +259,7 @@ export function useLineTraining(enabled: boolean, file: string, chapter: number)
         setSettings,
         marked,
         scope,
-        lines,
+        lines: activeLines,
         listed,
         deck,
         stats,
@@ -258,7 +273,10 @@ export function useLineTraining(enabled: boolean, file: string, chapter: number)
         start,
         hint,
         rate,
-        stop: () => update(),
+        stop: () => {
+            update();
+            setBranchPool(undefined);
+        },
         retrySave: () => session?.pending && void persist(session, session.pending),
         retry: () => {
             if (session && session === live.current && !session.pending) {

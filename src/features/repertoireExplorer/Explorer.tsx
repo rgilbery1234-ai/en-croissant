@@ -1,0 +1,838 @@
+import {
+  ActionIcon,
+  Box,
+  Button,
+  Group,
+  Input,
+  Menu,
+  Paper,
+  Select,
+  Stack,
+  Text,
+  TextInput,
+  Tooltip,
+  UnstyledButton,
+} from "@mantine/core";
+import {
+  IconBookmark,
+  IconBookmarkFilled,
+  IconChevronDown,
+  IconChevronRight,
+  IconDots,
+  IconSearch,
+  IconX,
+} from "@tabler/icons-react";
+import { useVirtualizer } from "@tanstack/react-virtual";
+import { useAtom, useAtomValue } from "jotai";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
+import { useHotkeys } from "react-hotkeys-hook";
+import { useStore } from "zustand";
+import type { FileMetadata } from "@/components/files/file";
+import { TreeStateContext } from "@/components/common/TreeStateContext";
+import { type Deck, status } from "@/features/lineTraining/lines";
+import { deckKey, loadDeck } from "@/features/lineTraining/storage";
+import { keyMapAtom } from "@/state/keybinds";
+import type { TreeState } from "@/utils/treeReducer";
+import {
+  branchLines,
+  type Chapter,
+  displayChildren,
+  type Entry,
+  indexChapter,
+  matches,
+  normalize,
+} from "./catalog";
+import { openings } from "./openings";
+import {
+  emptyPreferences,
+  explorerPreferences,
+  locationKey,
+  type Preferences,
+} from "./preferences";
+import { discoverRepertoires, readChapter } from "./sources";
+import classes from "./Explorer.module.css";
+
+export type ExplorerAction = "study" | "line" | "branch" | "due";
+type Source = { chapter: number; model: Chapter; deck?: Deck };
+type Row = { source: Source; entry: Entry; depth: number };
+const within = (a: number[], b: number[]) => a.length <= b.length && a.every((i, n) => b[n] === i);
+const filters = [
+  "All variations",
+  "Due",
+  "Unseen",
+  "Practised",
+  "Frequently missed",
+  "Bookmarked",
+  "Manual only",
+];
+const views = ["Variations", "Bookmarks", "Recent study", "Recent misses"];
+const emptyChapters: Source[] = [];
+
+export default function Explorer({
+  file,
+  chapter,
+  directory,
+  close,
+  activate,
+}: {
+  file: FileMetadata;
+  chapter: number;
+  directory: string;
+  close: () => void;
+  activate: (
+    action: ExplorerAction,
+    file: FileMetadata,
+    chapter: number,
+    signal: AbortSignal,
+    prepare: (tree: TreeState) => { path: number[]; lines: ReturnType<typeof branchLines> },
+  ) => Promise<void>;
+}) {
+  const store = useContext(TreeStateContext)!;
+  const root = useStore(store, (s) => s.root);
+  const headers = useStore(store, (s) => s.headers);
+  const position = useStore(store, (s) => s.position);
+  const current = useMemo(() => indexChapter({ root, headers, openings }), [root, headers]);
+  const [allPrefs, save] = useAtom(explorerPreferences);
+  const prefs = allPrefs[file.path] ?? emptyPreferences;
+  const update = (fn: (prev: Preferences) => Preferences, path = file.path) =>
+    save((all) => ({ ...all, [path]: fn(all[path] ?? emptyPreferences) }));
+  const [filter, setFilter] = useState(filters[0]);
+  const [view, setView] = useState(views[0]);
+  const [query, setQuery] = useState("");
+  const [target, setTarget] = useState<string>();
+  const [activeId, setActiveId] = useState("");
+  const [revealed, setRevealed] = useState<{ chapter: number; id: string }>();
+  const scrollTarget = useRef<string>(undefined);
+  const activation = useRef<AbortController>(null);
+  const [files, setFiles] = useState<FileMetadata[]>();
+  const [scope, setScope] = useState("chapter");
+  const [loaded, setLoaded] = useState<{ path: string; chapters: Source[] }>();
+  const [deck, setDeck] = useState<{ key: string; cards: Deck }>();
+  const [busy, setBusy] = useState("");
+  const [acting, setActing] = useState(false);
+  const [problem, setProblem] = useState("");
+  const [rename, setRename] = useState<{ key: string; title: string }>();
+  const [now, setNow] = useState(Date.now);
+  const load = useRef<AbortController | null>(null);
+  const input = useRef<HTMLInputElement>(null);
+  const viewport = useRef<HTMLDivElement>(null);
+  const keyMap = useAtomValue(keyMapAtom);
+  const shortcut = !Object.values(keyMap).some((key) =>
+    /(?:ctrl|meta|cmd|mod)\+f\b/i.test(key.keys),
+  );
+  useHotkeys(
+    "mod+f",
+    (event) => {
+      event.preventDefault();
+      input.current?.focus();
+    },
+    { enabled: shortcut, enableOnFormTags: true },
+  );
+
+  const deckId = deckKey(file.path, chapter, current.side);
+  useEffect(() => {
+    let cancelled = false;
+    void loadDeck(deckId).then(
+      (cards) => {
+        if (!cancelled) setDeck({ key: deckId, cards });
+      },
+      () => {
+        if (!cancelled) setProblem("Line training progress could not be loaded.");
+      },
+    );
+    const timer = setInterval(() => setNow(Date.now()), 15000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [deckId]);
+  useEffect(
+    () => () => {
+      load.current?.abort();
+      activation.current?.abort();
+    },
+    [],
+  );
+
+  async function changeScope(value: string) {
+    load.current?.abort();
+    activation.current?.abort();
+    setScope(value);
+    setBusy("");
+    setProblem("");
+    if (value === "chapter") return;
+    const controller = new AbortController();
+    load.current = controller;
+    const { signal } = controller;
+    try {
+      if (value === "browse") {
+        setBusy("Finding repertoire files…");
+        setFiles(await discoverRepertoires(directory, signal));
+        signal.throwIfAborted();
+        setScope("chapter");
+        return;
+      }
+      const source = value === "file" ? file : files?.find((f) => f.path === value);
+      if (!source) return;
+      setLoaded({ path: source.path, chapters: [] });
+      let failures = 0;
+      const total = source.numGames;
+      for (let i = 0; i < total; i++) {
+        signal.throwIfAborted();
+        setBusy(`Reading chapter ${i + 1} of ${total}…`);
+        try {
+          const { root, headers } = await readChapter(source.path, i);
+          signal.throwIfAborted();
+          const model = indexChapter({ root, headers, openings });
+          const deck = await loadDeck(deckKey(source.path, i, model.side)).catch(() => undefined);
+          signal.throwIfAborted();
+          setLoaded((previous) =>
+            previous?.path === source.path
+              ? {
+                  ...previous,
+                  chapters: [...previous.chapters, { chapter: i, model, deck }],
+                }
+              : previous,
+          );
+        } catch {
+          if (signal.aborted) break;
+          failures++;
+        }
+      }
+      if (failures && !signal.aborted) setProblem(`${failures} chapter(s) could not be read.`);
+    } catch (error) {
+      if (!signal.aborted) setProblem(String(error));
+    } finally {
+      if (!signal.aborted) setBusy("");
+    }
+  }
+
+  const sourceFile =
+    scope === "chapter" || scope === "file" || scope === "browse"
+      ? file
+      : (files?.find((f) => f.path === scope) ?? file);
+  const sourcePrefs =
+    sourceFile.path === file.path ? prefs : (allPrefs[sourceFile.path] ?? emptyPreferences);
+  const scopedChapters =
+    scope !== "chapter" && loaded?.path === sourceFile.path ? loaded.chapters : emptyChapters;
+  const currentDeck = deck?.key === deckId ? deck.cards : undefined;
+  const chapters = useMemo(() => {
+    const others = scopedChapters.filter(
+      (c) => sourceFile.path !== file.path || c.chapter !== chapter,
+    );
+    if (sourceFile.path === file.path) others.push({ chapter, model: current, deck: currentDeck });
+    return others.sort((a, b) => a.chapter - b.chapter);
+  }, [scopedChapters, sourceFile.path, file.path, chapter, current, currentDeck]);
+
+  const location = current.byPath.get(position.join(","));
+  const currentKey = location?.positionKey;
+  const selected = locationKey(chapter, location?.id ?? "");
+  const searching = !!query.trim() || filter !== filters[0] || view !== views[0] || !!target;
+  const reveal = (entry: Entry, source: Source, path = sourceFile.path) =>
+    update((prev) => {
+      const expanded = { ...prev.expanded };
+      for (let parent = entry.parent; parent; parent = parent.parent) {
+        expanded[locationKey(source.chapter, parent.id)] = true;
+      }
+      return { ...prev, expanded };
+    }, path);
+  const keyFor = (source: Source, entry: Entry) => locationKey(source.chapter, entry.id);
+  const toggle = (key: string, initial: boolean) =>
+    update(
+      (prev) => ({
+        ...prev,
+        expanded: { ...prev.expanded, [key]: !(prev.expanded[key] ?? initial) },
+      }),
+      sourceFile.path,
+    );
+  const nameOf = (row: Row) => sourcePrefs.names[keyFor(row.source, row.entry)] ?? row.entry.name;
+  const bookmarked = useMemo(
+    () => new Set(sourcePrefs.bookmarks.map((b) => locationKey(b.chapter, b.id))),
+    [sourcePrefs.bookmarks],
+  );
+  function bookmark(row: Row, path = sourceFile.path) {
+    const { source, entry } = row;
+    const key = keyFor(source, entry);
+    update(
+      (prev) => ({
+        ...prev,
+        bookmarks: prev.bookmarks.some((b) => locationKey(b.chapter, b.id) === key)
+          ? prev.bookmarks.filter((b) => locationKey(b.chapter, b.id) !== key)
+          : [...prev.bookmarks, { chapter: source.chapter, id: entry.id }],
+      }),
+      path,
+    );
+  }
+
+  const rows = useMemo(() => {
+    const out: Row[] = [];
+    for (const source of chapters) {
+      function group(entry: Entry, depth: number) {
+        out.push({ source, entry, depth });
+        if (sourcePrefs.expanded[keyFor(source, entry)] ?? depth === 0) {
+          for (const child of displayChildren(
+            entry,
+            revealed?.chapter === source.chapter ? revealed.id : undefined,
+          ))
+            group(child, depth + 1);
+        }
+      }
+      if (!searching) {
+        group(source.model.tree, 0);
+        continue;
+      }
+      const candidates = target
+        ? (source.model.byPosition.get(target) ?? [])
+        : view === "Bookmarks" || view === "Recent study" || filter === "Bookmarked"
+          ? (view === "Bookmarks" || filter === "Bookmarked"
+              ? sourcePrefs.bookmarks
+              : sourcePrefs.recent
+            )
+              .filter((saved) => saved.chapter === source.chapter)
+              .flatMap((saved) => source.model.byId.get(saved.id) ?? [])
+          : query.trim() && filter === filters[0] && view === views[0]
+            ? [
+                ...source.model.annotated.filter((e) => e.note.includes(normalize(query.trim()))),
+                ...source.model.leaves,
+              ]
+            : source.model.leaves;
+      for (const entry of candidates) {
+        const card = entry.line && source.deck?.get(entry.line.id);
+        const grade = entry.line && source.deck ? status(card, now) : "";
+        const key = keyFor(source, entry);
+        if (view === "Recent misses" && !card?.lastFailed) continue;
+        if (filter === "Due" && grade !== "Due") continue;
+        if (filter === "Unseen" && grade !== "Unseen") continue;
+        if (filter === "Practised" && !card) continue;
+        if (filter === "Frequently missed" && (card?.incorrect ?? 0) < 2) continue;
+        if (filter === "Bookmarked" && !bookmarked.has(key)) continue;
+        if (filter === "Manual only" && (!entry.manual || !entry.line)) continue;
+        const aliases = [];
+        for (let group: Entry | undefined = entry; group; group = group.parent) {
+          const alias = sourcePrefs.names[keyFor(source, group)];
+          if (alias) aliases.push(alias);
+        }
+        if (matches(entry, query, aliases.join(" "))) out.push({ source, entry, depth: 0 });
+      }
+    }
+    if (view === "Recent study" && !target) {
+      const ranks = new Map(
+        sourcePrefs.recent.map((item, i) => [locationKey(item.chapter, item.id), i]),
+      );
+      out.sort(
+        (a, b) =>
+          (ranks.get(keyFor(a.source, a.entry)) ?? Infinity) -
+          (ranks.get(keyFor(b.source, b.entry)) ?? Infinity),
+      );
+    }
+    if (view === "Recent misses") {
+      const date = ({ source, entry }: Row) =>
+        +(source.deck?.get(entry.line?.id ?? "")?.card.last_review ?? 0);
+      out.sort((a, b) => date(b) - date(a));
+    }
+    return out;
+  }, [chapters, sourcePrefs, searching, filter, now, query, view, target, bookmarked, revealed]);
+
+  const totals = useMemo(
+    () =>
+      new Map(
+        chapters.map((source) => {
+          const due = [0],
+            practised = [0];
+          for (const entry of source.model.leaves) {
+            const card = entry.line && source.deck?.get(entry.line.id);
+            due.push(due.at(-1)! + Number(!!card && status(card, now) === "Due"));
+            practised.push(practised.at(-1)! + Number(!!card));
+          }
+          return [source, { due, practised }] as const;
+        }),
+      ),
+    [chapters, now],
+  );
+  const list = useVirtualizer({
+    count: rows.length,
+    getScrollElement: () => viewport.current,
+    estimateSize: () => 56,
+    getItemKey: (i) => keyFor(rows[i].source, rows[i].entry),
+    overscan: 8,
+  });
+
+  useEffect(() => {
+    if (!scrollTarget.current || searching) return;
+    const index = rows.findIndex((row) => keyFor(row.source, row.entry) === scrollTarget.current);
+    if (index >= 0) list.scrollToIndex(index, { align: "auto" });
+    scrollTarget.current = undefined;
+  }, [rows, list, searching]);
+
+  function clearSearch() {
+    setQuery("");
+    setFilter(filters[0]);
+    setView(views[0]);
+    setTarget(undefined);
+  }
+
+  async function perform(row: Row, action: ExplorerAction) {
+    if (acting) return;
+    const { source, entry } = row;
+    setProblem("");
+    setActing(true);
+    const controller = new AbortController();
+    activation.current = controller;
+    try {
+      await activate(action, sourceFile, source.chapter, controller.signal, ({ root, headers }) => {
+        const model = indexChapter({ root, headers, openings });
+        const fresh = model.byId.get(entry.id);
+        if (!fresh)
+          throw new Error("The saved position changed. Reload this repertoire and try again.");
+        return {
+          path: fresh.path,
+          lines:
+            action === "study"
+              ? []
+              : action === "line"
+                ? fresh.line
+                  ? [fresh.line]
+                  : []
+                : branchLines(model, fresh),
+        };
+      });
+      if (action === "study") {
+        reveal(entry, source);
+        update(
+          (prev) => ({
+            ...prev,
+            recent: [
+              { chapter: source.chapter, id: entry.id },
+              ...prev.recent.filter(
+                (saved) => saved.chapter !== source.chapter || saved.id !== entry.id,
+              ),
+            ].slice(0, 30),
+          }),
+          sourceFile.path,
+        );
+        const key = keyFor(source, entry);
+        setActiveId(key);
+        if (searching) {
+          setRevealed({ chapter: source.chapter, id: entry.id });
+          scrollTarget.current = key;
+          clearSearch();
+        }
+      }
+    } catch (error) {
+      if (!controller.signal.aborted)
+        setProblem(error instanceof Error ? error.message : String(error));
+    } finally {
+      setActing(false);
+    }
+  }
+
+  function expandAll(expanded: boolean) {
+    const values = Object.fromEntries(
+      chapters.flatMap((source) =>
+        [...source.model.byId.values()]
+          .filter((entry) => entry.children.length)
+          .map((entry) => [keyFor(source, entry), expanded]),
+      ),
+    );
+    update((prev) => ({ ...prev, expanded: { ...prev.expanded, ...values } }), sourceFile.path);
+  }
+
+  const highlighted =
+    sourceFile.path === file.path && !searching
+      ? rows.findLastIndex(
+          (row) => row.source.chapter === chapter && within(row.entry.path, position),
+        )
+      : -1;
+  const focusIndex = Math.max(
+    0,
+    rows.findIndex((row) => keyFor(row.source, row.entry) === activeId),
+  );
+  function focusRow(index: number) {
+    const row = rows[index];
+    if (!row) return;
+    const key = keyFor(row.source, row.entry);
+    setActiveId(key);
+    list.scrollToIndex(index);
+    requestAnimationFrame(() => {
+      [...(viewport.current?.querySelectorAll<HTMLButtonElement>("[data-explorer-row]") ?? [])]
+        .find((button) => button.dataset.explorerRow === key)
+        ?.focus();
+    });
+  }
+
+  return (
+    <Paper withBorder flex={1} className={classes.explorer} data-repertoire-explorer>
+      <Stack h="100%" gap={5}>
+        <Group px="xs" pt={5} justify="space-between" gap={5}>
+          <Button size="compact-xs" variant="subtle" onClick={close}>
+            Tree notation
+          </Button>
+          <Text size="xs" fw={600}>
+            Repertoire Explorer
+          </Text>
+          <Menu position="bottom-end" withinPortal>
+            <Menu.Target>
+              <ActionIcon variant="subtle" aria-label="Explorer options">
+                <IconDots size={16} />
+              </ActionIcon>
+            </Menu.Target>
+            <Menu.Dropdown>
+              <Menu.Item
+                onClick={() => {
+                  clearSearch();
+                  expandAll(true);
+                }}
+              >
+                Expand all
+              </Menu.Item>
+              <Menu.Item
+                onClick={() => {
+                  clearSearch();
+                  expandAll(false);
+                }}
+              >
+                Collapse all
+              </Menu.Item>
+              <Menu.Item
+                disabled={!currentKey}
+                onClick={() => {
+                  clearSearch();
+                  setTarget(currentKey);
+                }}
+              >
+                Find current position
+              </Menu.Item>
+              <Menu.Item
+                disabled={!location}
+                onClick={() =>
+                  location &&
+                  bookmark(
+                    { source: { chapter, model: current }, entry: location, depth: 0 },
+                    file.path,
+                  )
+                }
+              >
+                Toggle bookmark for current position
+              </Menu.Item>
+            </Menu.Dropdown>
+          </Menu>
+        </Group>
+        <Group px="xs" gap={5} wrap="nowrap">
+          <TextInput
+            flex={1}
+            size="xs"
+            ref={input}
+            aria-label="Search repertoire"
+            placeholder="Search names, ECO, moves or comments"
+            leftSection={<IconSearch size={14} />}
+            value={query}
+            onChange={(e) => setQuery(e.currentTarget.value)}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowDown") {
+                e.preventDefault();
+                focusRow(0);
+              }
+              if (e.key === "Enter" && rows[0]) {
+                e.preventDefault();
+                void perform(rows[0], "study");
+              }
+              if (e.key === "Escape") clearSearch();
+            }}
+            rightSection={
+              query && (
+                <ActionIcon
+                  size="sm"
+                  variant="subtle"
+                  aria-label="Clear search"
+                  onClick={() => {
+                    setQuery("");
+                    input.current?.focus();
+                  }}
+                >
+                  <IconX size={14} />
+                </ActionIcon>
+              )
+            }
+          />
+          <Select
+            size="xs"
+            aria-label="Filter by line training status"
+            value={filter}
+            allowDeselect={false}
+            data={filters}
+            onChange={(value) => value && setFilter(value)}
+            className={classes.select}
+          />
+        </Group>
+        <Group px="xs" gap={5} wrap="nowrap">
+          <Select
+            flex={1}
+            size="xs"
+            aria-label="Search scope"
+            value={scope}
+            allowDeselect={false}
+            data={[
+              { value: "chapter", label: "Current chapter" },
+              { value: "file", label: "All chapters in this repertoire" },
+              ...(files ?? [])
+                .filter((f) => f.path !== file.path)
+                .map((f) => ({ value: f.path, label: f.name })),
+              {
+                value: "browse",
+                label: files ? "Refresh repertoire files…" : "Find other repertoire files…",
+              },
+            ]}
+            onChange={(value) => value && void changeScope(value)}
+          />
+          <Select
+            size="xs"
+            aria-label="Explorer view"
+            value={view}
+            allowDeselect={false}
+            data={views}
+            onChange={(value) => {
+              if (value) setView(value);
+              setTarget(undefined);
+            }}
+            className={classes.select}
+          />
+        </Group>
+        {(target || searching || busy || problem) && (
+          <Group px="xs" gap={5} wrap="nowrap">
+            <Text size="xs" c={problem ? "red" : "dimmed"} role="status" truncate>
+              {problem ||
+                busy ||
+                (target ? `${rows.length} saved occurrences` : `${rows.length} results`)}
+            </Text>
+            {busy && (
+              <Button
+                size="compact-xs"
+                variant="subtle"
+                onClick={() => {
+                  load.current?.abort();
+                  setBusy("");
+                }}
+              >
+                Cancel
+              </Button>
+            )}
+            {searching && (
+              <Button size="compact-xs" variant="subtle" onClick={clearSearch}>
+                Hierarchy
+              </Button>
+            )}
+          </Group>
+        )}
+        {rename && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              update(
+                (prev) => ({
+                  ...prev,
+                  names: { ...prev.names, [rename.key]: rename.title.trim() },
+                }),
+                sourceFile.path,
+              );
+              setRename(undefined);
+            }}
+          >
+            <Group px="xs" wrap="nowrap" gap={5}>
+              <Input
+                flex={1}
+                size="xs"
+                autoFocus
+                aria-label="Custom group name"
+                placeholder="Leave blank for the opening name"
+                value={rename.title}
+                onChange={(e) => setRename({ ...rename, title: e.currentTarget.value })}
+              />
+              <Button type="submit" size="compact-xs">
+                Save
+              </Button>
+              <Button size="compact-xs" variant="subtle" onClick={() => setRename(undefined)}>
+                Cancel
+              </Button>
+            </Group>
+          </form>
+        )}
+        <Box
+          ref={viewport}
+          className={classes.viewport}
+          aria-label="Saved variations"
+          role="region"
+        >
+          <Box pos="relative" h={list.getTotalSize()}>
+            {list.getVirtualItems().map((item) => {
+              const row = rows[item.index];
+              const { entry, source, depth } = row;
+              const key = keyFor(source, entry);
+              const group = entry.children.length > 0;
+              const expanded = sourcePrefs.expanded[key] ?? depth === 0;
+              const card = entry.line && source.deck?.get(entry.line.id);
+              const counts = totals.get(source)!;
+              const due = counts.due[entry.end] - counts.due[entry.start];
+              const practiced = counts.practised[entry.end] - counts.practised[entry.start];
+              const isCurrent =
+                sourceFile.path === file.path && (key === selected || item.index === highlighted);
+              return (
+                <Group
+                  key={key}
+                  gap={3}
+                  wrap="nowrap"
+                  align="center"
+                  data-index={item.index}
+                  ref={list.measureElement}
+                  className={classes.row}
+                  data-current={isCurrent || undefined}
+                  style={{
+                    transform: `translateY(${item.start}px)`,
+                    paddingInlineStart: 5 + Math.min(depth, 10) * 12,
+                  }}
+                >
+                  {group && !searching ? (
+                    <ActionIcon
+                      variant="subtle"
+                      size="sm"
+                      aria-label={`${expanded ? "Collapse" : "Expand"} ${nameOf(row) || entry.name}`}
+                      aria-expanded={expanded}
+                      onClick={() => toggle(key, depth === 0)}
+                    >
+                      {expanded ? <IconChevronDown size={15} /> : <IconChevronRight size={15} />}
+                    </ActionIcon>
+                  ) : (
+                    <Box w={22} />
+                  )}
+                  <UnstyledButton
+                    className={classes.study}
+                    tabIndex={item.index === focusIndex ? 0 : -1}
+                    aria-current={isCurrent ? "location" : undefined}
+                    data-explorer-row={key}
+                    onFocus={() => setActiveId(key)}
+                    aria-label={`Study ${nameOf(row) || entry.name}, ${entry.notation}`}
+                    onClick={() => void perform(row, "study")}
+                    onKeyDown={(e) => {
+                      if (
+                        ![
+                          "ArrowDown",
+                          "ArrowUp",
+                          "ArrowLeft",
+                          "ArrowRight",
+                          "Home",
+                          "End",
+                        ].includes(e.key)
+                      )
+                        return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      if (e.key === "ArrowDown") focusRow(item.index + 1);
+                      if (e.key === "ArrowUp") focusRow(item.index - 1);
+                      if (e.key === "Home") focusRow(0);
+                      if (e.key === "End") focusRow(rows.length - 1);
+                      if (
+                        !searching &&
+                        group &&
+                        ((e.key === "ArrowLeft" && expanded) ||
+                          (e.key === "ArrowRight" && !expanded))
+                      )
+                        toggle(key, depth === 0);
+                    }}
+                  >
+                    <Text size="sm" fw={group ? 600 : 500} truncate>
+                      {nameOf(row) || entry.name}
+                    </Text>
+                    <Text size="xs" c="dimmed" truncate title={entry.notation}>
+                      {[
+                        entry.eco,
+                        searching && `${source.chapter + 1}. ${source.model.chapterTitle}`,
+                        searching || !group ? entry.notation : `${entry.end - entry.start} lines`,
+                        group && source.deck && `${due} due · ${practiced} practised`,
+                        entry.line &&
+                          source.deck &&
+                          status(card, now).replace("Practiced", "Practised"),
+                        entry.line && entry.manual && "Manual only",
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </Text>
+                  </UnstyledButton>
+                  <Tooltip label={bookmarked.has(key) ? "Remove bookmark" : "Bookmark variation"}>
+                    <ActionIcon
+                      variant="subtle"
+                      size="sm"
+                      aria-label={bookmarked.has(key) ? "Remove bookmark" : "Bookmark variation"}
+                      aria-pressed={bookmarked.has(key)}
+                      onClick={() => bookmark(row)}
+                    >
+                      {bookmarked.has(key) ? (
+                        <IconBookmarkFilled size={15} />
+                      ) : (
+                        <IconBookmark size={15} />
+                      )}
+                    </ActionIcon>
+                  </Tooltip>
+                  <Menu position="bottom-end" withinPortal>
+                    <Menu.Target>
+                      <ActionIcon
+                        variant="subtle"
+                        size="sm"
+                        aria-label={`Actions for ${nameOf(row) || entry.name}`}
+                      >
+                        <IconDots size={16} />
+                      </ActionIcon>
+                    </Menu.Target>
+                    <Menu.Dropdown>
+                      <Menu.Item disabled={acting} onClick={() => void perform(row, "study")}>
+                        Study variation
+                      </Menu.Item>
+                      {entry.line && (
+                        <Menu.Item disabled={acting} onClick={() => void perform(row, "line")}>
+                          Train this line
+                        </Menu.Item>
+                      )}
+                      {group && (
+                        <>
+                          <Menu.Item
+                            disabled={acting || entry.end <= entry.start}
+                            onClick={() => void perform(row, "branch")}
+                          >
+                            Train this branch
+                          </Menu.Item>
+                          <Menu.Item
+                            disabled={acting || !due}
+                            onClick={() => void perform(row, "due")}
+                          >
+                            Review due lines in this branch
+                          </Menu.Item>
+                          <Menu.Item
+                            onClick={() => setRename({ key, title: sourcePrefs.names[key] ?? "" })}
+                          >
+                            Rename group
+                          </Menu.Item>
+                        </>
+                      )}
+                      <Menu.Item
+                        disabled={!entry.positionKey}
+                        onClick={() => {
+                          clearSearch();
+                          setTarget(entry.positionKey);
+                        }}
+                      >
+                        Find transpositions
+                      </Menu.Item>
+                    </Menu.Dropdown>
+                  </Menu>
+                </Group>
+              );
+            })}
+          </Box>
+          {!rows.length && !busy && (
+            <Text size="xs" c="dimmed" p="xs">
+              No matching saved variations.
+            </Text>
+          )}
+        </Box>
+      </Stack>
+    </Paper>
+  );
+}

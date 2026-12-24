@@ -18,6 +18,7 @@ import {
   IconArticle,
   IconArticleOff,
   IconEye,
+  IconHierarchy,
   IconEyeOff,
   IconLayoutList,
   IconList,
@@ -48,7 +49,15 @@ import styles from "./GameNotation.module.css";
 import { createNotationSelection, indexNotationPositions } from "./notationStore";
 import OpeningName from "./OpeningName";
 
-function GameNotation({ topBar, controls }: { topBar?: boolean; controls?: React.ReactNode }) {
+function GameNotation({
+  topBar,
+  controls,
+  openExplorer,
+}: {
+  topBar?: boolean;
+  controls?: React.ReactNode;
+  openExplorer?: () => void;
+}) {
   const store = useContext(TreeStateContext)!;
   const root = useStore(store, (s) => s.root);
   const currentFen = useStore(store, (s) => s.currentNode().fen);
@@ -107,7 +116,7 @@ function GameNotation({ topBar, controls }: { topBar?: boolean; controls?: React
           </>
         )}
         <Stack h="100%" gap={0} style={{ flex: 1, minWidth: 0 }}>
-          {topBar && <NotationHeader />}
+          {topBar && <NotationHeader openExplorer={openExplorer} />}
           <ScrollArea flex={1} offsetScrollbars scrollbars="y" viewportRef={viewport}>
             <Stack gap="xs">
               <Box>
@@ -163,7 +172,7 @@ function GameNotation({ topBar, controls }: { topBar?: boolean; controls?: React
   );
 }
 
-function NotationHeader() {
+function NotationHeader({ openExplorer }: { openExplorer?: () => void }) {
   const { t } = useTranslation();
   const [invisible, setInvisible] = useAtom(currentInvisibleAtom);
   const [showComments, setShowComments] = useAtom(currentShowCommentsAtom);
@@ -174,6 +183,13 @@ function NotationHeader() {
       <Group justify="space-between" px="sm">
         <OpeningName />
         <Group gap="sm">
+          {openExplorer && (
+            <Tooltip label="Repertoire Explorer">
+              <ActionIcon aria-label="Open repertoire explorer" onClick={openExplorer}>
+                <IconHierarchy size="1rem" />
+              </ActionIcon>
+            </Tooltip>
+          )}
           <Tooltip label={invisible ? t("Notation.ShowMoves") : t("Notation.HideMoves")}>
             <ActionIcon onClick={() => setInvisible((v) => !v)}>
               {invisible ? <IconEyeOff size="1rem" /> : <IconEye size="1rem" />}

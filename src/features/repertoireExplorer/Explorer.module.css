@@ -1,0 +1,44 @@
+.explorer {
+  min-height: 0;
+  min-width: 0;
+  overflow: auto;
+}
+
+.viewport {
+  flex: 1;
+  min-height: 48px;
+  overflow: auto;
+}
+
+.row {
+  position: absolute;
+  width: 100%;
+  min-height: 48px;
+  padding: 4px 8px 4px 5px;
+  border-bottom: 1px solid var(--mantine-color-default-border);
+}
+
+.row[data-current] {
+  background: var(--mantine-primary-color-light);
+  box-shadow: inset 3px 0 var(--mantine-primary-color-filled);
+}
+
+.study {
+  flex: 1;
+  min-width: 0;
+  border-radius: var(--mantine-radius-sm);
+  padding: 3px 4px;
+}
+
+.study:hover {
+  background: var(--mantine-color-default-hover);
+}
+
+.study:focus-visible {
+  outline: 2px solid var(--mantine-primary-color-filled);
+  outline-offset: -2px;
+}
+
+.select {
+  width: min(40%, 10rem);
+}

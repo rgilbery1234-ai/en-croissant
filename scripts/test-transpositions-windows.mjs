@@ -206,6 +206,11 @@ async function verify() {
   report.version = await invoke(socket, "plugin:app|version", {});
   assert.equal(report.version, process.argv[3] ?? "0.16.7");
   const documents = await until(() => readLocal("document-dir"), "repertoire directory");
+  if (relaunch && report.version === "0.16.9") {
+    const { verifyExplorerRelaunch } = await import("./test-repertoire-explorer-windows.mjs");
+    await verifyExplorerRelaunch({ js, wait, click, documents, openRepertoire, output, report });
+    return;
+  }
   if (relaunch) {
     const { lineSnapshot } = await import("./test-line-training-windows.mjs");
     const first = JSON.parse(readFileSync(join(work, "line-snapshot.json"), "utf8"));
@@ -283,7 +288,7 @@ async function verify() {
     boardAndPgnPassed: true,
   };
 
-  if (report.version === "0.16.8") {
+  if (["0.16.8", "0.16.9"].includes(report.version)) {
     const { testLineTraining } = await import("./test-line-training-windows.mjs");
     await testLineTraining({
       socket,
@@ -422,6 +427,23 @@ async function verify() {
     preservedPriorLogs: 2,
     nativeReviewPassed: true,
   };
+  if (report.version === "0.16.9") {
+    const { testExplorer } = await import("./test-repertoire-explorer-windows.mjs");
+    await testExplorer({
+      socket,
+      js,
+      wait,
+      click,
+      clickText,
+      boardAt,
+      output,
+      report,
+      documents,
+      openRepertoire,
+      fen,
+      pieces,
+    });
+  }
   if (report.version === "0.16.8") {
     const { lineSnapshot } = await import("./test-line-training-windows.mjs");
     const state = await lineSnapshot(js);

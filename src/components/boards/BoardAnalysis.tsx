@@ -1,4 +1,4 @@
-import { Paper, Portal, Stack, Tabs } from "@mantine/core";
+import { Paper, Portal, Stack, Tabs, Text } from "@mantine/core";
 import { useHotkeys, useToggle } from "@mantine/hooks";
 import {
   IconDatabase,
@@ -10,8 +10,8 @@ import {
 import { useLoaderData } from "@tanstack/react-router";
 import { writeTextFile } from "@tauri-apps/plugin-fs";
 import type { Piece } from "chessops";
-import { useAtom, useAtomValue } from "jotai";
-import { useCallback, useContext, useEffect, useRef, useState } from "react";
+import { useAtom, useAtomValue, useStore as useJotaiStore } from "jotai";
+import { lazy, Suspense, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useStore } from "zustand";
 import {
@@ -27,6 +27,12 @@ import {
 } from "@/state/atoms";
 import { keyMapAtom } from "@/state/keybinds";
 import { defaultPGN } from "@/utils/chess";
+import type { FileMetadata } from "@/components/files/file";
+import type { Line } from "@/features/lineTraining/lines";
+import { deckKey } from "@/features/lineTraining/storage";
+import type { ExplorerAction } from "@/features/repertoireExplorer/Explorer";
+import { readChapter } from "@/features/repertoireExplorer/sources";
+import type { TreeState } from "@/utils/treeReducer";
 import { useLineTraining } from "@/features/lineTraining/useLineTraining";
 import { LineNotation } from "@/features/lineTraining/LinePanels";
 import { getTabFile, getTabGameNumber, saveToFile } from "@/utils/tabs";
@@ -43,6 +49,8 @@ import Board from "./Board";
 import BoardControls from "./BoardControls";
 import EditingCard from "./EditingCard";
 import EvalListener from "./EvalListener";
+
+const Explorer = lazy(() => import("@/features/repertoireExplorer/Explorer"));
 
 function BoardAnalysis() {
   const { t } = useTranslation();
@@ -119,15 +127,88 @@ function BoardAnalysis() {
   const [, setAnalysisTab] = useAtom(currentAnalysisTabAtom);
   const [currentTabSelected, setCurrentTabSelected] = useAtom(currentTabSelectedAtom);
   const [, setReportModalOpen] = useAtom(currentReportModalOpenAtom);
-  const practiceTabSelected = useAtomValue(currentPracticeTabAtom);
+  const [practiceTabSelected, setPracticeTabSelected] = useAtom(currentPracticeTabAtom);
   const isRepertoire = tabFile?.metadata.type === "repertoire";
   const practicing = currentTabSelected === "practice" && practiceTabSelected === "train";
   const practiceState = useAtomValue(practiceStateAtom);
+  const [showExplorer, setShowExplorer] = useState(false);
+  const [branchRequest, setBranchRequest] = useState<{
+    scope: string;
+    lines: Line[];
+    dueOnly: boolean;
+  }>();
+  const atomStore = useJotaiStore();
+  const chapter = getTabGameNumber(currentTab);
   const trainer = useLineTraining(
     !!isRepertoire && practicing && !editingMode && practiceState.phase === "idle",
     tabFile?.path ?? "",
-    getTabGameNumber(currentTab),
+    chapter,
   );
+  useEffect(() => {
+    if (!branchRequest || !practicing) return;
+    if (trainer.scope !== branchRequest.scope || trainer.error || practiceState.phase !== "idle") {
+      setBranchRequest(undefined);
+      return;
+    }
+    if (!trainer.deck) return;
+    trainer.start(true, undefined, branchRequest);
+    setBranchRequest(undefined);
+  }, [branchRequest, practicing, trainer, practiceState.phase]);
+
+  const canExplore =
+    !!isRepertoire && !editingMode && practiceState.phase === "idle" && !trainer.session;
+  async function activate(
+    action: ExplorerAction,
+    file: FileMetadata,
+    page: number,
+    signal: AbortSignal,
+    prepare: (tree: TreeState) => { path: number[]; lines: Line[] },
+  ) {
+    if (!canExplore || !currentTab) return;
+    const changingChapter = file.path !== tabFile?.path || chapter !== page;
+    if (changingChapter && store.getState().dirty)
+      throw new Error("Save the current chapter before opening another one.");
+    const next = changingChapter ? await readChapter(file.path, page) : store.getState();
+    signal.throwIfAborted();
+    const originalTab = atomStore.get(currentTabAtom);
+    if (
+      originalTab?.value !== currentTab.value ||
+      getTabGameNumber(originalTab) !== chapter ||
+      getTabFile(originalTab)?.path !== tabFile?.path ||
+      atomStore.get(practiceStateAtom).phase !== "idle" ||
+      (changingChapter && store.getState().dirty)
+    ) {
+      throw new Error("The workspace changed. Select the variation again.");
+    }
+    const { path, lines } = prepare(next);
+    if (action !== "study" && !lines.length)
+      throw new Error("This branch has no eligible training lines.");
+    if (changingChapter) {
+      store.getState().setState({ ...next, position: path });
+      setCurrentTab((tab) =>
+        tab.gameOrigin.kind === "file" || tab.gameOrigin.kind === "temp_file"
+          ? {
+              ...tab,
+              name: file.path === tabFile?.path ? tab.name : file.name,
+              gameOrigin: {
+                kind: file.path === tabFile?.path ? tab.gameOrigin.kind : "file",
+                file,
+                gameNumber: page,
+              },
+            }
+          : tab,
+      );
+    } else if (action === "study") store.getState().goToMove(path);
+    if (action !== "study") {
+      setBranchRequest({
+        scope: deckKey(file.path, page, next.headers.orientation ?? "white"),
+        lines,
+        dueOnly: action === "due",
+      });
+      setCurrentTabSelected("practice");
+      setPracticeTabSelected("train");
+    }
+  }
   const isPracticeRating =
     trainer.viewer || !!trainer.session || (practicing && practiceState.phase === "correct");
 
@@ -271,9 +352,26 @@ function BoardAnalysis() {
             {!trainer.session && <DetachedEval />}
             {trainer.session || trainer.viewer ? (
               <LineNotation trainer={trainer} />
+            ) : showExplorer && canExplore && tabFile ? (
+              <Suspense
+                fallback={
+                  <Text size="xs" c="dimmed">
+                    Opening Repertoire Explorer…
+                  </Text>
+                }
+              >
+                <Explorer
+                  file={tabFile}
+                  chapter={chapter}
+                  directory={documentDir}
+                  close={() => setShowExplorer(false)}
+                  activate={activate}
+                />
+              </Suspense>
             ) : (
               <GameNotation
                 topBar
+                openExplorer={canExplore ? () => setShowExplorer(true) : undefined}
                 controls={
                   <BoardControls
                     editingMode={editingMode}
@@ -284,7 +382,9 @@ function BoardAnalysis() {
                 }
               />
             )}
-            {!trainer.session && <MoveControls readOnly={trainer.viewer} />}
+            {!trainer.session && (
+              <MoveControls readOnly={trainer.viewer || (showExplorer && canExplore)} />
+            )}
           </Stack>
         )}
       </Portal>
