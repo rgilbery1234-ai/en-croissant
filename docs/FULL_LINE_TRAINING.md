@@ -34,3 +34,31 @@ The position deck, its backup and archive, and its reset action are independent.
 ## Verification
 
 Run `pnpm test` and `pnpm lint:ci`. The feature-only Windows workflow builds an unsigned Tauri test executable with no installer and runs `scripts/test-transpositions-windows.mjs` with the `0.16.8` argument. It calls `scripts/test-line-training-windows.mjs` and uses a Windows Job Object with an 8 GiB process-tree commit limit, the existing 360-variation generator and a ten-game reference fixture. Its artifact contains screenshots, frame samples, the native check report and memory samples. No Stable signing credentials or production updater changes are involved.
+
+### Native Windows screenshots
+
+The [Windows run for a824ec15](https://github.com/rgilbery1234-ai/en-croissant/actions/runs/51585440380) captured these images from the running Tauri app. All board input used the runner's 800 × 631 window. For the wider screenshots only, the test temporarily expanded the WebView2 viewport to 1664 × 1080.
+
+| View                         | Desktop                                                                 | Small window                                                                        |
+| ---------------------------- | ----------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| Practice with 360 variations | [Positions and Lines](screenshots/line-training-0168/00-practice.png)   | [Scrollable practice panel](screenshots/line-training-0168/00-practice-compact.png) |
+| Read-only list               | [Saved paths](screenshots/line-training-0168/01-lines.png)              | [Wrapped notation](screenshots/line-training-0168/01-lines-compact.png)             |
+| During a line                | [Only moves played](screenshots/line-training-0168/02-practising.png)   | [Tip, Solution and Stop](screenshots/line-training-0168/02-practising-compact.png)  |
+| Wrong move in the Winawer    | [Strict feedback](screenshots/line-training-0168/03-strict.png)         | [Retry or continue](screenshots/line-training-0168/03-strict-compact.png)           |
+| Successful retry             | [FSRS intervals](screenshots/line-training-0168/04-rating.png)          | [Four ratings](screenshots/line-training-0168/04-rating-compact.png)                |
+| Review history               | [Two Winawer continuations](screenshots/line-training-0168/05-logs.png) | [Recorded mistake](screenshots/line-training-0168/05-logs-compact.png)              |
+
+### Test findings
+
+All 79 tests passed on Windows, including 17 new line tests. The Windows Server 2022 runner exposed four logical CPUs on an AMD EPYC 9V45 and about 16 GiB of host memory. The 8 GiB limit applied to total committed memory in the Chessora process tree. The run above measured 605 MiB peak sampled aggregate working set and 413 MiB peak job commit. Both measurements include WebView2. The aggregate working set can count shared pages multiple times.
+
+- The 360-variation PGN contained 2,181 notation moves and 904 Classic cards. The test navigated the tree, switched variations, played a line with clicks and a drag, stopped, returned to the original study position and compared the PGN and position deck with the originals. Its 13 automatically eligible lines reflect the first-response rule. The viewer also lists manual paths.
+- The test recorded 120 animation frames around **1.e4 e5**. Each pawn changed its logical square once and moved through 15 distinct CSS positions in one direction. The board stayed mounted and the median interval between samples was 16 ms. This checks the sampled exchange on the runner. It cannot establish perceived smoothness on every device.
+- The Winawer test covered both current and marked starts, strict failure, retry, two different continuations, a keyboard rating, a button rating, independent histories, tips, solutions and inclusion of future reviews with **All**. The Caro-Kann test covered Black, stopping during a delayed reply and correcting a mistake in Learning mode.
+- Classic retained two historical reviews and an archived transposed schedule. A new Classic review and Full Repertoire practice both passed. Against the ten-game reference, White coverage was 60% with c5 as both gaps, and Black coverage was 100% with the transposed e6 reply. Line weighting used the cached prefetch path with zero scanned rows. No Gigabase benchmark or opening index or Bloom filter rebuild was performed.
+
+### Full restart check
+
+The [final Windows run at bea8e235](https://github.com/rgilbery1234-ai/en-croissant/actions/runs/51586731510) added a second invocation with `--relaunch` using the same test profile. Application code was identical to the screenshot run. The first process exited and the new process reopened the marked Winawer drill. All three line cards and all four reviews matched the original saved data, including the exact FSRS timestamps. The interface showed both Winawer lines as previously reviewed and displayed the recorded mistake.
+
+This run used four logical CPUs on an AMD EPYC 9V74 with the same 8 GiB job limit. The first process tree peaked at 706 MiB sampled working set and 515 MiB committed. The second peaked at 477 MiB and 313 MiB respectively. All 79 tests and the native checks passed. The 121 animation samples again showed one logical move per pawn, with 15 distinct positions for the player and 14 for the opponent. The [test artifact](https://github.com/rgilbery1234-ai/en-croissant/actions/runs/51586731510/artifacts/17768632084) contains the two reports and memory samples, frame observations and screenshots while GitHub retains it.
