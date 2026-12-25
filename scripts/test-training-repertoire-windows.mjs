@@ -139,6 +139,12 @@ export async function verifyTrainingRepertoire({
   );
 
   const small = await openRepertoire(documents, "Practice verification", drill);
+  report.navigation = {};
+  await profileNavigation(
+    "small, Explorer closed",
+    [rootPlacement, ...["e4", "e4 e5", "e4 e5 Nf3"].map((moves) => pieces(fen(moves)))],
+    3,
+  );
   await capture("01-positions");
   await button("Start Practice");
   await wait(
@@ -181,11 +187,13 @@ export async function verifyTrainingRepertoire({
   if (stop) await button("Stop");
   await openRepertoire(documents, "Practice verification");
   const all = "#topRight button[aria-label='Practice Full Repertoire']";
+  const fullStarted = performance.now();
   await click(all);
   await wait(
     () => document.querySelector("#topRight").innerText.includes("Make your move"),
     "full repertoire prompt",
   );
+  report.fullPromptMsIncludingDriver = Math.round(performance.now() - fullStarted);
   await button("Stop");
 
   await view("Lines");
@@ -204,8 +212,16 @@ export async function verifyTrainingRepertoire({
     select.dispatchEvent(new Event("change", { bubbles: true }));
   });
   await button(candidate ? "Options" : "Line options");
+  if (candidate) {
+    await expand();
+    await wait(
+      () => !!document.querySelector("[data-training-explorer]"),
+      "expanded practice Explorer",
+    );
+  }
   await button("Start Line Practice");
   await phase("user");
+  assert.equal(await js(() => !!document.querySelector("[data-training-explorer]")), false);
   await capture("06-active", 960, 850);
   await move("a2", "a3");
   await phase("failed");
@@ -216,21 +232,33 @@ export async function verifyTrainingRepertoire({
   await move("e2", "e4");
   await boardAt(pieces(fen("e4 e5")));
   await phase("user");
+  const lineStarted = performance.now();
   await move("g1", "f3");
   await phase("rate");
+  report.lineRatingMsIncludingDriver = Math.round(performance.now() - lineStarted);
   await capture("08-rating", 960, 850);
   await button("Good");
   await wait(() => !document.querySelector("[data-line-phase]"), "line review committed");
   const lines = await lineSnapshot(js);
   assert.equal(lines.reviews.length, 2);
   assert.equal(lines.cards.length, 1);
+  await button("Show all lines");
+  await wait(
+    () => !!document.querySelector("#bottomRight [data-line-viewer]"),
+    "saved line viewer",
+  );
+  await button("Tree notation");
 
   const annotated = await openRepertoire(documents, "Explorer large training", large.source);
-  report.navigation = {};
   await profileNavigation("large, Explorer closed");
+  if (candidate) {
+    await click('#topRight [role="tab"][id$="tab-analysis"]');
+    await profileNavigation("large, normal study");
+    await click('#topRight [role="tab"][id$="tab-practice"]');
+  }
   await view("Lines");
   await expand();
-  await wait(() => !!document.querySelector(explorer), "Explorer loaded");
+  await wait(() => !!document.querySelector("[data-repertoire-explorer]"), "Explorer loaded");
   // In v0.16.11 the standalone Explorer makes the arrow buttons read-only, but
   // the shared keyboard navigation remains available on the board.
   await profileNavigation("large, Explorer open");
@@ -270,6 +298,38 @@ export async function verifyTrainingRepertoire({
   }
   assert.equal(readFileSync(annotated.path, "utf8"), large.source);
 
+  if (candidate) {
+    await openRepertoire(
+      documents,
+      "Explorer Transposed orders",
+      '[Event "Two transposed orders"]\n\n1. e4 Nf6 (1... d6 2. Nf3 Nf6 3. d3 e5 4. Nc3) 2. Nf3 d6 3. d3 e5 4. Nc3 *\n',
+    );
+    await view("Lines");
+    const expectProgress = (value) =>
+      wait((value) => document.querySelector("#topRight").innerText.includes(value), value, value);
+    await expectProgress("0 / 1");
+    await button("Options");
+    const merge = (enabled) =>
+      wait(
+        (enabled) => {
+          const input = [...document.querySelectorAll("label")].find(
+            (node) => node.textContent === "Merge transposed lines",
+          )?.control;
+          if (!input) return false;
+          if (input.checked !== enabled) input.click();
+          return input.checked === enabled;
+        },
+        "merge transposed lines setting",
+        enabled,
+      );
+    await merge(false);
+    await expectProgress("0 / 2");
+    await merge(true);
+    await expectProgress("0 / 1");
+    await button("Options");
+    report.transposedEligible = [1, 2, 1];
+  }
+
   const saved = await openRepertoire(documents, title, french);
   await view("Lines");
   await expand();
@@ -281,6 +341,11 @@ export async function verifyTrainingRepertoire({
   await click(explorer + " " + group + ' button[aria-label^="Actions for"]');
   await clickText('[role="menuitem"]', "Set Lines training scope");
   await boardAt(pieces(fen("e4 e6 d4 d5 exd5")));
+  if (candidate) {
+    await lookup("e4 e6 d4 d5 exd5 exd5 Nf3 Nf6");
+    const leaf = '[data-index]:has([data-explorer-row][aria-label$="4...Nf6"])';
+    await click(explorer + " " + leaf + ' button[aria-label="Bookmark variation"]');
+  }
   await click(explorer + ' button[aria-label="Clear search"]');
   if (candidate) {
     await wait(
@@ -289,9 +354,25 @@ export async function verifyTrainingRepertoire({
         !!document.querySelector('#bottomRight button[aria-label="Open repertoire explorer"]'),
       "independent Tree Notation",
     );
-    await wait(() => !!document.querySelector("[data-pinned]"), "existing bookmark is pinned");
+    await wait(
+      () => document.querySelectorAll("[data-pinned]").length >= 2,
+      "group and individual line pins",
+    );
     await capture("03-hierarchy");
     await capture("04-pinned-compact", 960, 850);
+    const label = () =>
+      js(
+        () =>
+          [...document.querySelectorAll("#topRight button[aria-expanded]")].find((node) =>
+            node.textContent.startsWith("Repertoire Explorer"),
+          )?.textContent,
+      );
+    const scopeBeforeStudy = await label();
+    assert.match(scopeBeforeStudy, /Exchange/);
+    await click(explorer + ' [data-pinned] [data-explorer-row][aria-label$="4...Nf6"]');
+    await boardAt(pieces(fen("e4 e6 d4 d5 exd5 exd5 Nf3 Nf6")));
+    assert.equal(await label(), scopeBeforeStudy);
+
     await click(explorer + ' [aria-label="Explorer options"]');
     await clickText('[role="menuitem"]', "Detailed");
     await wait(
@@ -325,8 +406,8 @@ export async function verifyTrainingRepertoire({
     "exact PGN preservation",
   ];
 
-  async function profileNavigation(label) {
-    await boardAt(large.mainFens[0]);
+  async function profileNavigation(label, positions = large.mainFens, depth = 8) {
+    await boardAt(positions[0]);
     await js(
       (expected) => {
         document.activeElement?.blur();
@@ -381,12 +462,12 @@ export async function verifyTrainingRepertoire({
         document.addEventListener("keydown", input, true);
         requestAnimationFrame(frame);
       },
-      [...large.mainFens.slice(1, 9), ...large.mainFens.slice(0, 8).reverse()],
+      [...positions.slice(1, depth + 1), ...positions.slice(0, depth).reverse()],
     );
-    await arrows("ArrowRight", 8);
-    await boardAt(large.mainFens[8]);
-    await arrows("ArrowLeft", 8);
-    await boardAt(large.mainFens[0]);
+    await arrows("ArrowRight", depth);
+    await boardAt(positions[depth]);
+    await arrows("ArrowLeft", depth);
+    await boardAt(positions[0]);
     await sleep(300);
     const trace = await js(() => {
       const data = window.trainingTrace;

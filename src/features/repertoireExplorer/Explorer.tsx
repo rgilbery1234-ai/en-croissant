@@ -310,6 +310,7 @@ export default function Explorer({
       return { ...prev, expanded };
     }, path);
   const keyFor = (source: Source, entry: Entry) => locationKey(source.chapter, entry.id);
+  const displayKey = (row: Row) => (row.pinned ? "pinned:" : "") + keyFor(row.source, row.entry);
   const toggle = (key: string, initial: boolean) =>
     update(
       (prev) => ({
@@ -501,7 +502,7 @@ export default function Explorer({
     count: rows.length,
     getScrollElement: () => viewport.current,
     estimateSize: () => 56,
-    getItemKey: (i) => (rows[i].pinned ? "pinned:" : "") + keyFor(rows[i].source, rows[i].entry),
+    getItemKey: (i) => displayKey(rows[i]),
     overscan: 8,
   });
 
@@ -552,7 +553,7 @@ export default function Explorer({
           sourceFile.path,
         );
         const key = keyFor(source, entry);
-        setActiveId(key);
+        setActiveId(displayKey(row));
         if (searching) {
           setRevealed({ chapter: source.chapter, id: entry.id });
           scrollTarget.current = key;
@@ -610,17 +611,17 @@ export default function Explorer({
   });
   const focusIndex = Math.max(
     0,
-    rows.findIndex((row) => keyFor(row.source, row.entry) === activeId),
+    rows.findIndex((row) => displayKey(row) === activeId),
   );
   function focusRow(index: number) {
     const row = rows[index];
     if (!row) return;
-    const key = keyFor(row.source, row.entry);
+    const key = displayKey(row);
     setActiveId(key);
     list.scrollToIndex(index);
     requestAnimationFrame(() => {
       [...(viewport.current?.querySelectorAll<HTMLButtonElement>("[data-explorer-row]") ?? [])]
-        .find((button) => button.dataset.explorerRow === key)
+        .find((button) => button.dataset.explorerFocus === key)
         ?.focus();
     });
   }
@@ -970,7 +971,8 @@ export default function Explorer({
                     tabIndex={pinned || item.index === focusIndex ? 0 : -1}
                     aria-current={isCurrent ? "location" : undefined}
                     data-explorer-row={key}
-                    onFocus={() => setActiveId(key)}
+                    data-explorer-focus={item.key}
+                    onFocus={() => setActiveId(displayKey(row))}
                     aria-label={`Study ${nameOf(row) || entry.name}, ${entry.notation}`}
                     onClick={() => void perform(row, "study")}
                     onKeyDown={(e) => {
