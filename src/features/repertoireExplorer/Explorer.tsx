@@ -6,6 +6,7 @@ import {
   Input,
   Menu,
   Paper,
+  Popover,
   Select,
   Stack,
   Text,
@@ -14,12 +15,16 @@ import {
   UnstyledButton,
 } from "@mantine/core";
 import {
+  IconBook,
   IconBookmark,
   IconBookmarkFilled,
   IconChevronDown,
   IconChevronRight,
   IconDots,
   IconSearch,
+  IconAdjustments,
+  IconPin,
+  IconTarget,
   IconX,
 } from "@tabler/icons-react";
 import { useVirtualizer } from "@tanstack/react-virtual";
@@ -58,7 +63,13 @@ import classes from "./Explorer.module.css";
 
 export type ExplorerAction = "study" | "line" | "branch" | "due" | "scope";
 type Source = { chapter: number; model: Chapter; deck?: Deck };
-type Row = { source: Source; entry: Entry; depth: number; projected?: HierarchyRow };
+type Row = {
+  source: Source;
+  entry: Entry;
+  depth: number;
+  projected?: HierarchyRow;
+  pinned?: boolean;
+};
 const within = (a: number[], b: number[]) => a.length <= b.length && a.every((i, n) => b[n] === i);
 const filters = [
   "All variations",
@@ -80,6 +91,8 @@ export default function Explorer({
   close,
   activate,
   trainingPath,
+  training,
+  clearTrainingScope,
 }: {
   file: FileMetadata;
   chapter: number;
@@ -87,6 +100,8 @@ export default function Explorer({
   focusSearch: boolean;
   close: () => void;
   trainingPath?: number[];
+  training?: boolean;
+  clearTrainingScope?: () => void;
   activate: (
     action: ExplorerAction,
     file: FileMetadata,
@@ -106,6 +121,7 @@ export default function Explorer({
   const prefs = allPrefs[file.path] ?? emptyPreferences;
   const update = (fn: (prev: Preferences) => Preferences, path = file.path) =>
     save((all) => ({ ...all, [path]: fn(all[path] ?? emptyPreferences) }));
+  const [showFilters, setShowFilters] = useState(false);
   const [filter, setFilter] = useState(filters[0]);
   const [view, setView] = useState(views[0]);
   const [query, setQuery] = useState("");
@@ -344,6 +360,14 @@ export default function Explorer({
 
   const rows = useMemo(() => {
     const out: Row[] = [];
+    if (!searching && !sourcePrefs.pinnedCollapsed) {
+      const sources = new Map(chapters.map((source) => [source.chapter, source]));
+      for (const saved of sourcePrefs.bookmarks) {
+        const source = sources.get(saved.chapter);
+        const entry = source?.model.byId.get(saved.id);
+        if (source && entry) out.push({ source, entry, depth: 0, pinned: true });
+      }
+    }
     const match = prepareSearch(query);
     for (const source of chapters) {
       const customName = (entry: Entry) => sourcePrefs.names[keyFor(source, entry)];
@@ -479,7 +503,7 @@ export default function Explorer({
     count: rows.length,
     getScrollElement: () => viewport.current,
     estimateSize: () => 56,
-    getItemKey: (i) => keyFor(rows[i].source, rows[i].entry),
+    getItemKey: (i) => (rows[i].pinned ? "pinned:" : "") + keyFor(rows[i].source, rows[i].entry),
     overscan: 8,
   });
 
@@ -590,72 +614,82 @@ export default function Explorer({
     });
   }
 
+  const explorerMenu = (
+    <Menu position="bottom-end" withinPortal>
+      <Menu.Target>
+        <ActionIcon variant="subtle" aria-label="Explorer options">
+          <IconDots size={16} />
+        </ActionIcon>
+      </Menu.Target>
+      <Menu.Dropdown>
+        <Menu.Label>Opening hierarchy</Menu.Label>
+        <Menu.Item onClick={() => setHierarchyMode("simplified")}>
+          {hierarchyMode !== "detailed" ? "✓ Simplified" : "Simplified"}
+        </Menu.Item>
+        <Menu.Item onClick={() => setHierarchyMode("detailed")}>
+          {hierarchyMode === "detailed" ? "✓ Detailed" : "Detailed"}
+        </Menu.Item>
+        <Menu.Divider />
+        <Menu.Item
+          onClick={() => {
+            clearSearch();
+            expandAll(true);
+          }}
+        >
+          Expand all
+        </Menu.Item>
+        <Menu.Item
+          onClick={() => {
+            clearSearch();
+            expandAll(false);
+          }}
+        >
+          Collapse all
+        </Menu.Item>
+        <Menu.Item
+          disabled={!currentKey}
+          onClick={() => {
+            clearSearch();
+            setTarget(currentKey);
+          }}
+        >
+          Find current position
+        </Menu.Item>
+        <Menu.Item
+          disabled={!location}
+          onClick={() =>
+            location &&
+            bookmark({ source: { chapter, model: current }, entry: location, depth: 0 }, file.path)
+          }
+        >
+          Toggle bookmark for current position
+        </Menu.Item>
+      </Menu.Dropdown>
+    </Menu>
+  );
+
   return (
-    <Paper withBorder flex={1} className={classes.explorer} data-repertoire-explorer>
+    <Paper
+      withBorder
+      flex={1}
+      className={classes.explorer}
+      data-repertoire-explorer
+      data-training-explorer={training || undefined}
+      data-detailed={hierarchyMode === "detailed" || searching || undefined}
+    >
       <Stack h="100%" gap={5}>
-        <Group px="xs" pt={5} justify="space-between" gap={5}>
-          <Button size="compact-xs" variant="subtle" onClick={close}>
-            Tree notation
-          </Button>
-          <Text size="xs" fw={600}>
-            Repertoire Explorer
-          </Text>
-          <Menu position="bottom-end" withinPortal>
-            <Menu.Target>
-              <ActionIcon variant="subtle" aria-label="Explorer options">
-                <IconDots size={16} />
-              </ActionIcon>
-            </Menu.Target>
-            <Menu.Dropdown>
-              <Menu.Label>Opening hierarchy</Menu.Label>
-              <Menu.Item onClick={() => setHierarchyMode("simplified")}>
-                {hierarchyMode !== "detailed" ? "✓ Simplified" : "Simplified"}
-              </Menu.Item>
-              <Menu.Item onClick={() => setHierarchyMode("detailed")}>
-                {hierarchyMode === "detailed" ? "✓ Detailed" : "Detailed"}
-              </Menu.Item>
-              <Menu.Divider />
-              <Menu.Item
-                onClick={() => {
-                  clearSearch();
-                  expandAll(true);
-                }}
-              >
-                Expand all
-              </Menu.Item>
-              <Menu.Item
-                onClick={() => {
-                  clearSearch();
-                  expandAll(false);
-                }}
-              >
-                Collapse all
-              </Menu.Item>
-              <Menu.Item
-                disabled={!currentKey}
-                onClick={() => {
-                  clearSearch();
-                  setTarget(currentKey);
-                }}
-              >
-                Find current position
-              </Menu.Item>
-              <Menu.Item
-                disabled={!location}
-                onClick={() =>
-                  location &&
-                  bookmark(
-                    { source: { chapter, model: current }, entry: location, depth: 0 },
-                    file.path,
-                  )
-                }
-              >
-                Toggle bookmark for current position
-              </Menu.Item>
-            </Menu.Dropdown>
-          </Menu>
-        </Group>
-        <Group px="xs" gap={5} wrap="nowrap">
+        {!training && (
+          <Group px="xs" pt={5} justify="space-between" gap={5}>
+            <Button size="compact-xs" variant="subtle" onClick={close}>
+              Tree notation
+            </Button>
+            <Text size="xs" fw={600}>
+              Repertoire Explorer
+            </Text>
+            {explorerMenu}
+          </Group>
+        )}
+        <Group px="xs" pt={training ? 5 : undefined} gap={5} wrap="nowrap">
           <TextInput
             flex={1}
             size="xs"
@@ -692,49 +726,119 @@ export default function Explorer({
               )
             }
           />
-          <Select
-            size="xs"
-            aria-label="Filter by line training status"
-            value={filter}
-            allowDeselect={false}
-            data={filters}
-            onChange={(value) => value && setFilter(value)}
-            className={classes.select}
-          />
+          <Popover
+            opened={showFilters}
+            onChange={setShowFilters}
+            withinPortal
+            width={250}
+            position="bottom-end"
+          >
+            <Popover.Target>
+              <ActionIcon
+                variant={showFilters ? "light" : "subtle"}
+                aria-label="Search filters"
+                onClick={() => setShowFilters(!showFilters)}
+              >
+                <IconAdjustments size={16} />
+              </ActionIcon>
+            </Popover.Target>
+            <Popover.Dropdown>
+              <Stack gap={6}>
+                <Select
+                  size="xs"
+                  label="Filter by line training status"
+                  comboboxProps={{ withinPortal: false }}
+                  value={filter}
+                  allowDeselect={false}
+                  data={filters}
+                  onChange={(value) => value && setFilter(value)}
+                />
+
+                <Select
+                  flex={1}
+                  size="xs"
+                  label="Search scope"
+                  comboboxProps={{ withinPortal: false }}
+                  value={scope}
+                  allowDeselect={false}
+                  data={[
+                    { value: "chapter", label: "Current chapter" },
+                    { value: "file", label: "All chapters in this repertoire" },
+                    ...(files ?? [])
+                      .filter((f) => f.path !== file.path)
+                      .map((f) => ({ value: f.path, label: f.name })),
+                    {
+                      value: "browse",
+                      label: files ? "Refresh repertoire files…" : "Find other repertoire files…",
+                    },
+                  ]}
+                  onChange={(value) => value && void changeScope(value)}
+                />
+                <Select
+                  size="xs"
+                  label="Explorer view"
+                  comboboxProps={{ withinPortal: false }}
+                  value={view}
+                  allowDeselect={false}
+                  data={views}
+                  onChange={(value) => {
+                    if (value) setView(value);
+                    setTarget(undefined);
+                  }}
+                />
+              </Stack>
+            </Popover.Dropdown>
+          </Popover>
+          {training && explorerMenu}
         </Group>
-        <Group px="xs" gap={5} wrap="nowrap">
-          <Select
-            flex={1}
-            size="xs"
-            aria-label="Search scope"
-            value={scope}
-            allowDeselect={false}
-            data={[
-              { value: "chapter", label: "Current chapter" },
-              { value: "file", label: "All chapters in this repertoire" },
-              ...(files ?? [])
-                .filter((f) => f.path !== file.path)
-                .map((f) => ({ value: f.path, label: f.name })),
+        {training && clearTrainingScope && (
+          <Group px="xs" justify="space-between" wrap="nowrap">
+            <Button
+              size="compact-xs"
+              color="teal"
+              variant={trainingPath ? "subtle" : "light"}
+              leftSection={<IconBook size={14} />}
+              onClick={clearTrainingScope}
+            >
+              Entire repertoire
+            </Button>
+            <Text size="xs" c="dimmed">
               {
-                value: "browse",
-                label: files ? "Refresh repertoire files…" : "Find other repertoire files…",
-              },
-            ]}
-            onChange={(value) => value && void changeScope(value)}
-          />
-          <Select
-            size="xs"
-            aria-label="Explorer view"
-            value={view}
-            allowDeselect={false}
-            data={views}
-            onChange={(value) => {
-              if (value) setView(value);
-              setTarget(undefined);
-            }}
-            className={classes.select}
-          />
-        </Group>
+                trainingCounts(
+                  chapters.find(
+                    (source) => source.chapter === chapter && source.model === current,
+                  ) ?? { chapter, model: current, deck: currentDeck },
+                  current.tree,
+                ).eligible
+              }{" "}
+              lines
+            </Text>
+          </Group>
+        )}
+        {!searching &&
+          sourcePrefs.bookmarks.some((saved) =>
+            chapters.some(
+              (source) => source.chapter === saved.chapter && source.model.byId.has(saved.id),
+            ),
+          ) && (
+            <Group px="xs">
+              <Button
+                size="compact-xs"
+                variant="subtle"
+                color="teal"
+                leftSection={<IconPin size={14} />}
+                aria-expanded={!sourcePrefs.pinnedCollapsed}
+                onClick={() =>
+                  update(
+                    (previous) => ({ ...previous, pinnedCollapsed: !previous.pinnedCollapsed }),
+                    sourceFile.path,
+                  )
+                }
+              >
+                Pinned
+              </Button>
+            </Group>
+          )}
         {(target || searching || busy || problem) && (
           <Group px="xs" gap={5} wrap="nowrap">
             <Text size="xs" c={problem ? "red" : "dimmed"} role="status" truncate>
@@ -803,14 +907,14 @@ export default function Explorer({
           <Box pos="relative" h={list.getTotalSize()}>
             {list.getVirtualItems().map((item) => {
               const row = rows[item.index];
-              const { entry, source, depth } = row;
+              const { entry, source, depth, pinned } = row;
               const key = keyFor(source, entry);
               const group = (row.projected?.children ?? entry.children).length > 0;
               const initialExpansion =
                 sourcePrefs.chapterExpansion?.[source.chapter] ?? depth === 0;
               const expanded = sourcePrefs.expanded[key] ?? initialExpansion;
               const card = entry.lineId ? source.deck?.get(entry.lineId) : undefined;
-              const counts = group ? trainingCounts(source, entry) : undefined;
+              const counts = trainingCounts(source, entry);
               const isScope =
                 sourceFile.path === file.path &&
                 source.chapter === chapter &&
@@ -821,7 +925,7 @@ export default function Explorer({
                 sourceFile.path === file.path && (key === selected || item.index === highlighted);
               return (
                 <Group
-                  key={key}
+                  key={item.key}
                   gap={3}
                   wrap="nowrap"
                   align="center"
@@ -829,12 +933,14 @@ export default function Explorer({
                   ref={list.measureElement}
                   className={classes.row}
                   data-current={isCurrent || undefined}
+                  data-scope={isScope || undefined}
+                  data-pinned={pinned || undefined}
                   style={{
                     transform: `translateY(${item.start}px)`,
                     paddingInlineStart: 5 + Math.min(depth, 10) * 12,
                   }}
                 >
-                  {group && !searching ? (
+                  {group && !searching && !pinned ? (
                     <ActionIcon
                       variant="subtle"
                       size="sm"
@@ -845,11 +951,11 @@ export default function Explorer({
                       {expanded ? <IconChevronDown size={15} /> : <IconChevronRight size={15} />}
                     </ActionIcon>
                   ) : (
-                    <Box w={22} />
+                    <Box w={22}>{pinned && <IconPin size={14} />}</Box>
                   )}
                   <UnstyledButton
                     className={classes.study}
-                    tabIndex={item.index === focusIndex ? 0 : -1}
+                    tabIndex={pinned || item.index === focusIndex ? 0 : -1}
                     aria-current={isCurrent ? "location" : undefined}
                     data-explorer-row={key}
                     onFocus={() => setActiveId(key)}
@@ -875,6 +981,7 @@ export default function Explorer({
                       if (e.key === "End") focusRow(rows.length - 1);
                       if (
                         !searching &&
+                        !pinned &&
                         group &&
                         ((e.key === "ArrowLeft" && expanded) ||
                           (e.key === "ArrowRight" && !expanded))
@@ -890,25 +997,28 @@ export default function Explorer({
                     >
                       {nameOf(row) || entry.name}
                     </Text>
-                    <Text size="xs" c="dimmed" truncate title={entry.notation}>
-                      {[
-                        row.projected?.opening,
-                        row.projected?.eco ?? entry.eco,
-                        searching && `${source.chapter + 1}. ${displayChapterTitle(source.model)}`,
-                        group && !searching && `${entry.end - entry.start} saved lines`,
-                        counts &&
-                          source.deck &&
-                          `${counts.eligible} training · ${counts.due} due · ${counts.practised} practised`,
-                        isScope && "Training scope",
-                        entry.lineId &&
-                          source.deck &&
-                          status(card, now).replace("Practiced", "Practised"),
-                        entry.lineId && entry.manual && "Manual only",
-                      ]
-                        .filter(Boolean)
-                        .join(" · ")}
-                    </Text>
-                    {(searching || !group) && entry.notation && (
+                    {(hierarchyMode === "detailed" || searching) && (
+                      <Text size="xs" c="dimmed" truncate title={entry.notation}>
+                        {[
+                          row.projected?.opening,
+                          row.projected?.eco ?? entry.eco,
+                          searching &&
+                            `${source.chapter + 1}. ${displayChapterTitle(source.model)}`,
+                          group && !searching && `${entry.end - entry.start} saved lines`,
+                          counts &&
+                            source.deck &&
+                            `${counts.eligible} training · ${counts.due} due · ${counts.practised} practised`,
+                          isScope && "Training scope",
+                          entry.lineId &&
+                            source.deck &&
+                            status(card, now).replace("Practiced", "Practised"),
+                          entry.lineId && entry.manual && "Manual only",
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </Text>
+                    )}
+                    {searching && entry.notation && (
                       <Text size="xs" ff="monospace" truncate title={entry.notation}>
                         {entry.path.length > 5
                           ? "… " + entry.notation.split(" ").slice(-5).join(" ")
@@ -916,6 +1026,31 @@ export default function Explorer({
                       </Text>
                     )}
                   </UnstyledButton>
+                  {hierarchyMode !== "detailed" && !searching && (
+                    <Text
+                      size="xs"
+                      c={isScope ? "teal" : "dimmed"}
+                      className={classes.lineCount}
+                      title={`${entry.eco ?? ""} · ${counts.due} due · ${counts.practised} practised`}
+                    >
+                      {counts.eligible} {counts.eligible === 1 ? "line" : "lines"}
+                    </Text>
+                  )}
+                  {training && counts.eligible > 0 && (
+                    <Tooltip label="Use as training scope">
+                      <ActionIcon
+                        variant={isScope ? "light" : "subtle"}
+                        color="teal"
+                        size="sm"
+                        aria-label={`Set training scope to ${nameOf(row) || entry.name}`}
+                        aria-pressed={isScope}
+                        disabled={acting}
+                        onClick={() => void perform(row, "scope")}
+                      >
+                        <IconTarget size={15} />
+                      </ActionIcon>
+                    </Tooltip>
+                  )}
                   <Tooltip label={bookmarked.has(key) ? "Remove bookmark" : "Bookmark variation"}>
                     <ActionIcon
                       variant="subtle"

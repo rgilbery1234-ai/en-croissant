@@ -203,6 +203,26 @@ describe("simplified opening hierarchy", () => {
         }
     });
 
+    it("promotes named French variations across a generic move fork", () => {
+        const { model, outline, tree } = project([
+            "e4 e6 d4 d5 e5 c5",
+            "e4 e6 d4 d5 exd5 exd5",
+            "e4 e6 d4 d5 Nc3 Nf6",
+            "e4 e6 Nf3 d5 Nc3 Nf6",
+        ]);
+        const names = outline.children.map((row) => row.name).join(" ");
+        expect(names).toMatch(/Advance.*Exchange.*Classical/);
+        expect(outline.children.every((row) => !/^2\.d4$/.test(row.name))).toBe(true);
+        const projectedLeaves = subtree(outline).filter((row) => row.entry.lineId);
+        expect(projectedLeaves.map((row) => row.entry)).toEqual(model.leaves);
+        const wrapper = model.byPath.get("0,0,0")!;
+        expect(branchLines(tree.root, model, wrapper)).not.toHaveLength(0);
+        const named = simplifiedHierarchy(model, {
+            customName: (entry) => (entry === wrapper ? "My French fork" : undefined),
+        });
+        expect(subtree(named).some((row) => row.name === "My French fork")).toBe(true);
+    });
+
     it("pins custom and revealed positions while reusing their original training identifiers", () => {
         const { tree, model } = project([
             "e4 e6 d4 d5 Nc3 Bb4 e5 c5 a3",

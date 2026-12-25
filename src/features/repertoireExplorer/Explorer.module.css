@@ -39,6 +39,22 @@
   outline-offset: -2px;
 }
 
-.select {
-  width: min(40%, 10rem);
+.explorer[data-training-explorer] {
+  flex: none;
+  height: min(16rem, 40vh);
+}
+
+.row[data-pinned],
+.row[data-scope] {
+  background: var(--mantine-color-teal-light);
+}
+
+.lineCount {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.explorer:not([data-detailed]) .row {
+  min-height: 34px;
+  padding-block: 3px;
 }

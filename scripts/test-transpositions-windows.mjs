@@ -15,6 +15,7 @@ assert.equal(process.platform, "win32");
 assert.equal(process.env.GITHUB_ACTIONS, "true");
 
 const relaunch = process.argv[4] === "--relaunch";
+const trainingRepertoire = process.env.CHESSORA_TRAINING_REPERTOIRE === "1";
 const refinement = process.env.CHESSORA_REFINEMENT_ONLY === "1";
 const output = resolve("transposition-results", relaunch ? "relaunch" : "");
 const work = resolve("transposition-fixtures");
@@ -239,6 +240,28 @@ async function verify() {
   report.version = await invoke(socket, "plugin:app|version", {});
   assert.equal(report.version, process.argv[3] ?? "0.16.7");
   const documents = await until(() => readLocal("document-dir"), "repertoire directory");
+  if (trainingRepertoire) {
+    const { verifyTrainingRepertoire } = await import("./test-training-repertoire-windows.mjs");
+    await verifyTrainingRepertoire({
+      js,
+      wait,
+      click,
+      clickText,
+      socket,
+      report,
+      output,
+      documents,
+      openRepertoire,
+      boardAt,
+      fen,
+      pieces,
+      large,
+      arrows,
+      relaunch,
+      work,
+    });
+    return;
+  }
   if (refinement) {
     const { verifyRefinement } = await import("./test-training-refinement-windows.mjs");
     await verifyRefinement({
@@ -539,7 +562,8 @@ function closeChessora(pid) {
 
 try {
   await verify();
-  if (refinement || report.version === "0.16.9") closeChessora(report.hardware.pid);
+  if (trainingRepertoire || refinement || report.version === "0.16.9")
+    closeChessora(report.hardware.pid);
 } catch (error) {
   report.error = error.stack;
   if (socket) {

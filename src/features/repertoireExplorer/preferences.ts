@@ -6,6 +6,7 @@ export type Preferences = {
     chapterExpansion?: Record<number, boolean>;
     names: Record<string, string>;
     bookmarks: SavedLocation[];
+    pinnedCollapsed?: boolean;
     recent: SavedLocation[];
 };
 

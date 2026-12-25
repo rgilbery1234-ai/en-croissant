@@ -1,13 +1,13 @@
-import { Button, Group, Stack, Text, UnstyledButton } from "@mantine/core";
-import { IconHierarchy } from "@tabler/icons-react";
+import { Group, Stack, Text, UnstyledButton } from "@mantine/core";
+import { IconChevronDown, IconChevronRight, IconHierarchy } from "@tabler/icons-react";
 import { useAtomValue } from "jotai";
-import { useContext, useMemo } from "react";
+import { type ReactNode, useContext, useMemo } from "react";
 import { useStore } from "zustand";
 import { TreeStateContext } from "@/components/common/TreeStateContext";
 import { indexChapter } from "@/features/repertoireExplorer/catalog";
 import { openings } from "@/features/repertoireExplorer/openings";
 import { explorerPreferences, locationKey } from "@/features/repertoireExplorer/preferences";
-import { displayChapterTitle } from "@/features/repertoireExplorer/hierarchy";
+import classes from "./LinePanels.module.css";
 import type { LineTraining } from "./useLineTraining";
 
 export default function LineScope({
@@ -15,13 +15,17 @@ export default function LineScope({
   file,
   chapter,
   name,
-  openExplorer,
+  expanded,
+  toggle,
+  children,
 }: {
   trainer: LineTraining;
   file: string;
   chapter: number;
   name?: string;
-  openExplorer?: () => void;
+  expanded: boolean;
+  toggle: () => void;
+  children?: ReactNode;
 }) {
   const store = useContext(TreeStateContext)!;
   const root = useStore(store, (state) => state.root);
@@ -48,42 +52,46 @@ export default function LineScope({
   }
   return (
     <Stack gap={3}>
-      <Group gap={6} wrap="nowrap" justify="space-between">
-        <Text size="xs" fw={600} truncate title={name}>
-          {name || displayChapterTitle(model)}
-        </Text>
-        {openExplorer && (
-          <Button
-            variant="subtle"
-            color="teal"
-            size="compact-xs"
-            leftSection={<IconHierarchy size={14} />}
-            onClick={openExplorer}
-          >
-            Choose branch
-          </Button>
-        )}
-      </Group>
-      <Group gap={4} component="nav" aria-label="Line training scope">
-        <UnstyledButton fz="xs" c="teal" onClick={() => trainer.selectBranch([], false)}>
-          Entire repertoire
-        </UnstyledButton>
-        {crumbs.slice(-3).map(({ entry, label }) => (
-          <Group key={entry.id} gap={4} wrap="nowrap">
-            <Text size="xs" c="dimmed" aria-hidden>
-              ›
+      <UnstyledButton className={classes.scopeToggle} onClick={toggle} aria-expanded={expanded}>
+        <Group gap="xs" wrap="nowrap">
+          <IconHierarchy size={16} color="var(--mantine-color-teal-text)" />
+          <Stack gap={2} flex={1} miw={0}>
+            <Text size="xs" c="teal" fw={600}>
+              Repertoire Explorer
             </Text>
-            <UnstyledButton
-              fz="xs"
-              c="teal"
-              onClick={() => trainer.selectBranch(entry.path)}
-              title={entry.notation}
-            >
-              {label}
-            </UnstyledButton>
-          </Group>
-        ))}
-      </Group>
+            <Text size="xs" truncate title={crumbs.map(({ label }) => label).join(" › ") || name}>
+              {crumbs
+                .slice(-3)
+                .map(({ label }) => label)
+                .join(" › ") || "Entire repertoire"}
+            </Text>
+          </Stack>
+          {expanded ? <IconChevronDown size={15} /> : <IconChevronRight size={15} />}
+        </Group>
+      </UnstyledButton>
+      {expanded && children}
+      {expanded && crumbs.length > 0 && (
+        <Group gap={4} component="nav" aria-label="Line training scope">
+          <UnstyledButton fz="xs" c="teal" onClick={() => trainer.selectBranch([], false)}>
+            Entire repertoire
+          </UnstyledButton>
+          {crumbs.slice(-3).map(({ entry, label }) => (
+            <Group key={entry.id} gap={4} wrap="nowrap">
+              <Text size="xs" c="dimmed" aria-hidden>
+                ›
+              </Text>
+              <UnstyledButton
+                fz="xs"
+                c="teal"
+                onClick={() => trainer.selectBranch(entry.path)}
+                title={entry.notation}
+              >
+                {label}
+              </UnstyledButton>
+            </Group>
+          ))}
+        </Group>
+      )}
     </Stack>
   );
 }

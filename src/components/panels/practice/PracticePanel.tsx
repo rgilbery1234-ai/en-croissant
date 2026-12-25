@@ -74,10 +74,14 @@ const rootPath: number[] = [];
 
 function PracticePanel({
   trainer,
-  openExplorer,
+  explorer,
+  explorerOpen,
+  toggleExplorer,
 }: {
   trainer: LineTraining;
-  openExplorer?: () => void;
+  explorer?: React.ReactNode;
+  explorerOpen: boolean;
+  toggleExplorer: () => void;
 }) {
   const { t } = useTranslation();
 
@@ -365,8 +369,11 @@ function PracticePanel({
                     file={tabFile?.path ?? ""}
                     name={tabFile?.name}
                     chapter={getTabGameNumber(currentTab)}
-                    openExplorer={openExplorer}
-                  />
+                    expanded={explorerOpen}
+                    toggle={toggleExplorer}
+                  >
+                    {explorer}
+                  </LineStart>
                 ) : (
                   <>
                     {stats.total === 0 && (

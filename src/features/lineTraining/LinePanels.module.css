@@ -49,3 +49,14 @@
 .alternatives summary {
   cursor: pointer;
 }
+
+.scopeToggle {
+  padding: 5px 8px;
+  border: 1px solid var(--mantine-color-default-border);
+  border-radius: var(--mantine-radius-sm);
+  background: var(--mantine-color-default);
+}
+
+.scopeToggle:hover {
+  background: var(--mantine-color-default-hover);
+}

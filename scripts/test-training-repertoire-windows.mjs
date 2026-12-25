@@ -1,0 +1,406 @@
+import assert from "node:assert/strict";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { lineSnapshot } from "./test-line-training-windows.mjs";
+import { invoke, webViewCommand } from "./windows-webview.mjs";
+
+const french =
+  '[Event "French prep"]\n[Orientation "black"]\n\n' +
+  "1. e4 e6 2. d4 (2. Nf3 d5 3. Nc3 Nf6) d5 3. e5 (3. exd5 {Exchange study [%cal Ge6d5]} exd5 4. Nf3 Nf6) c5 *\n";
+const drill = '[Event "Practice verification"]\n\n1. e4 e5 2. Nf3 $1 {A note [%cal Gg1f3]} *\n';
+const title = "Explorer French prep";
+const controls = "#topRight button";
+const explorer = "[data-repertoire-explorer]";
+const toggle = "#topRight button[aria-expanded]";
+const rootPlacement = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR";
+
+export async function verifyTrainingRepertoire({
+  js,
+  wait,
+  click,
+  clickText,
+  socket,
+  report,
+  output,
+  documents,
+  openRepertoire,
+  boardAt,
+  fen,
+  pieces,
+  large,
+  arrows,
+  relaunch,
+  work,
+}) {
+  const candidate = report.version === "0.16.12";
+  const button = (name) => clickText(controls, name);
+  const view = (name) => clickText("#topRight label", name);
+  const phase = (name) =>
+    wait((name) => !!document.querySelector('[data-line-phase="' + name + '"]'), name, name);
+  const capture = async (name, width = 1280, height = 960) => {
+    await webViewCommand(socket, "Emulation.setDeviceMetricsOverride", {
+      width,
+      height,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    try {
+      await sleep(250);
+      const shot = await webViewCommand(socket, "Page.captureScreenshot");
+      writeFileSync(join(output, name + ".png"), Buffer.from(shot.data, "base64"));
+    } finally {
+      await webViewCommand(socket, "Emulation.clearDeviceMetricsOverride");
+    }
+  };
+  async function move(from, to) {
+    const positions = await js(
+      (from, to) => {
+        const { x, y, width } = document.querySelector("#left cg-board").getBoundingClientRect();
+        return [from, to].map((s) => ({
+          x: x + (("abcdefgh".indexOf(s[0]) + 0.5) * width) / 8,
+          y: y + ((8.5 - Number(s[1])) * width) / 8,
+        }));
+      },
+      from,
+      to,
+    );
+    for (const xy of positions)
+      for (const type of ["mousePressed", "mouseReleased"])
+        await webViewCommand(socket, "Input.dispatchMouseEvent", {
+          type,
+          ...xy,
+          button: "left",
+          clickCount: 1,
+        });
+  }
+  const lookup = (value) =>
+    wait(
+      (value) => {
+        const input = document.querySelector('input[aria-label="Search repertoire"]');
+        if (!input) return false;
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, value);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        return true;
+      },
+      "Explorer search",
+      value,
+    );
+  const expand = () =>
+    candidate ? clickText(toggle, "Repertoire Explorer") : button("Choose branch");
+  const expandAll = async () => {
+    await click(explorer + ' [aria-label="Explorer options"]');
+    await clickText('[role="menuitem"]', "Expand all");
+  };
+
+  if (relaunch) {
+    const saved = JSON.parse(readFileSync(join(work, "refinement-persistence.json"), "utf8"));
+    assert.deepEqual(await lineSnapshot(js), saved.lines);
+    await openRepertoire(documents, title);
+    await view("Lines");
+    await wait(
+      () =>
+        document.querySelector("#topRight button[aria-expanded]")?.textContent.includes("Exchange"),
+      "restored Exchange scope",
+    );
+    await expand();
+    await wait(() => !!document.querySelector("[data-pinned]"), "restored pinned entries");
+    assert.equal(await js(() => localStorage.getItem("repertoire-explorer-v1")), saved.preferences);
+    await openRepertoire(documents, "Practice verification");
+    assert.equal(await js((key) => localStorage.getItem(key), saved.classicKey), saved.classic);
+    report.persistence = [
+      "line FSRS histories",
+      "Classic FSRS history",
+      "bookmarks",
+      "scope",
+      "preferences",
+    ];
+    return;
+  }
+
+  const reference = join(work, "reference.pgn");
+  const database = join(work, "Reference.db3");
+  writeFileSync(reference, '[Event "Reference"]\n\n1. e4 e5 2. Nf3 *\n');
+  await invoke(socket, "convert_pgn", {
+    files: [reference],
+    dbPath: database,
+    title: "Reference",
+    description: null,
+    timestamp: null,
+  });
+  report.referenceGames = (await invoke(socket, "get_db_info", { file: database })).game_count;
+  assert.equal(report.referenceGames, 1);
+  await js(
+    (database) => localStorage.setItem("reference-database", JSON.stringify(database)),
+    database,
+  );
+
+  const small = await openRepertoire(documents, "Practice verification", drill);
+  await capture("01-positions");
+  await button("Start Practice");
+  await wait(
+    () => document.querySelector("#topRight").innerText.includes("Make your move"),
+    "Classic prompt",
+  );
+  const started = performance.now();
+  // The first prompt can be either White answer. Read the legal board moves.
+  if (
+    await js(
+      () =>
+        !!document.querySelector("#left piece.black.pawn") &&
+        [...document.querySelectorAll("#left piece.black.pawn")].some((p) => p.cgKey === "e5"),
+    )
+  ) {
+    await move("g1", "f3");
+  } else {
+    await move("e2", "e4");
+  }
+  await wait(
+    () => document.querySelector("#topRight").innerText.includes("How difficult"),
+    "Classic rating",
+  );
+  report.classicMsIncludingDriver = Math.round(performance.now() - started);
+  await button("Good");
+  const classic = await wait(
+    (key) => {
+      const value = localStorage.getItem(key);
+      return JSON.parse(value || "{}").logs?.length && value;
+    },
+    "saved Classic review",
+    small.deckKey,
+  );
+  const stop = await js(
+    () =>
+      [...document.querySelectorAll("#topRight button")].find(
+        (el) => el.textContent.trim() === "Stop",
+      )?.outerHTML,
+  );
+  if (stop) await button("Stop");
+  await openRepertoire(documents, "Practice verification");
+  const all = "#topRight button[aria-label='Practice Full Repertoire']";
+  await click(all);
+  await wait(
+    () => document.querySelector("#topRight").innerText.includes("Make your move"),
+    "full repertoire prompt",
+  );
+  await button("Stop");
+
+  await view("Lines");
+  await capture("02-lines-collapsed");
+  if (candidate) {
+    await button("Options");
+  } else {
+    await button("Line options");
+  }
+  await capture("05-options", 960, 850);
+  await js(() => {
+    const select = [...document.querySelectorAll("select")].find((node) =>
+      [...node.options].some((o) => o.value === "sequential"),
+    );
+    select.value = "sequential";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await button(candidate ? "Options" : "Line options");
+  await button("Start Line Practice");
+  await phase("user");
+  await capture("06-active", 960, 850);
+  await move("a2", "a3");
+  await phase("failed");
+  await capture("07-incorrect", 960, 850);
+  await button("Retry line");
+  await phase("user");
+  await boardAt(rootPlacement);
+  await move("e2", "e4");
+  await boardAt(pieces(fen("e4 e5")));
+  await phase("user");
+  await move("g1", "f3");
+  await phase("rate");
+  await capture("08-rating", 960, 850);
+  await button("Good");
+  await wait(() => !document.querySelector("[data-line-phase]"), "line review committed");
+  const lines = await lineSnapshot(js);
+  assert.equal(lines.reviews.length, 2);
+  assert.equal(lines.cards.length, 1);
+
+  const annotated = await openRepertoire(documents, "Explorer large training", large.source);
+  report.navigation = {};
+  await profileNavigation("large, Explorer closed");
+  await view("Lines");
+  await expand();
+  await wait(() => !!document.querySelector(explorer), "Explorer loaded");
+  // In v0.16.11 the standalone Explorer makes the arrow buttons read-only, but
+  // the shared keyboard navigation remains available on the board.
+  await profileNavigation("large, Explorer open");
+  if (process.env.CHESSORA_TEST_STOCKFISH) {
+    const engine = "training-refinement-stockfish";
+    const tab = "training-refinement-profile";
+    const request = invoke(
+      socket,
+      "get_best_moves",
+      {
+        id: engine,
+        engine: process.env.CHESSORA_TEST_STOCKFISH,
+        tab,
+        goMode: { t: "Infinite" },
+        options: {
+          fen: fen("e4 e5"),
+          moves: [],
+          extraOptions: [
+            { name: "Threads", value: "1" },
+            { name: "Hash", value: "32" },
+          ],
+        },
+      },
+      120000,
+    );
+    request.catch(() => {});
+    try {
+      await sleep(400);
+      assert.ok((await invoke(socket, "get_engine_logs", { engine, tab })).length > 5);
+      await profileNavigation("large, Explorer open, Stockfish");
+    } finally {
+      await invoke(socket, "kill_engines", { tab });
+    }
+  }
+  assert.equal(readFileSync(annotated.path, "utf8"), large.source);
+
+  const saved = await openRepertoire(documents, title, french);
+  await view("Lines");
+  await expand();
+  await expandAll();
+  if (!candidate) await capture("03-hierarchy");
+  await lookup("Exchange study");
+  const group = '[data-index]:has([data-explorer-row][aria-label$="3.exd5"])';
+  await click(explorer + " " + group + ' button[aria-label="Bookmark variation"]');
+  await click(explorer + " " + group + ' button[aria-label^="Actions for"]');
+  await clickText('[role="menuitem"]', "Set Lines training scope");
+  await boardAt(pieces(fen("e4 e6 d4 d5 exd5")));
+  await click(explorer + ' button[aria-label="Clear search"]');
+  if (candidate) {
+    await wait(
+      () =>
+        !!document.querySelector("#topRight [data-training-explorer]") &&
+        !!document.querySelector('#bottomRight button[aria-label="Open repertoire explorer"]'),
+      "independent Tree Notation",
+    );
+    await wait(() => !!document.querySelector("[data-pinned]"), "existing bookmark is pinned");
+    await capture("03-hierarchy");
+    await capture("04-pinned-compact", 960, 850);
+    await click(explorer + ' [aria-label="Explorer options"]');
+    await clickText('[role="menuitem"]', "Detailed");
+    await wait(
+      () => !!document.querySelector("[data-training-explorer][data-detailed]"),
+      "Detailed hierarchy",
+    );
+    await click(explorer + ' [aria-label="Explorer options"]');
+    await clickText('[role="menuitem"]', "Simplified");
+  } else {
+    await capture("04-pinned-compact", 960, 850);
+  }
+  assert.equal(readFileSync(saved.path, "utf8"), french);
+  assert.equal(readFileSync(small.path, "utf8"), drill);
+  assert.deepEqual(await lineSnapshot(js), lines);
+  writeFileSync(
+    join(work, "refinement-persistence.json"),
+    JSON.stringify({
+      lines,
+      classic,
+      classicKey: small.deckKey,
+      preferences: await js(() => localStorage.getItem("repertoire-explorer-v1")),
+    }),
+  );
+  report.checks = [
+    "Classic and Full Repertoire Practice",
+    "sequential Line Practice",
+    "failed and successful FSRS reviews",
+    "White and Black repertoires",
+    "scope selection",
+    "bookmarks",
+    "exact PGN preservation",
+  ];
+
+  async function profileNavigation(label) {
+    await boardAt(large.mainFens[0]);
+    await js(
+      (expected) => {
+        document.activeElement?.blur();
+        const board = document.querySelector("#left cg-board");
+        const roles = { pawn: "p", knight: "n", bishop: "b", rook: "r", queen: "q", king: "k" };
+        const trace = (window.trainingTrace = {
+          frames: [],
+          input: [],
+          activeFrames: 0,
+          duplicateFrames: 0,
+          running: true,
+          remount: false,
+        });
+        let last,
+          pending,
+          index = 0;
+        function input(e) {
+          if (e.key === "ArrowRight" || e.key === "ArrowLeft")
+            pending = { start: performance.now(), target: expected[index++] };
+        }
+        const frame = (time) => {
+          if (!trace.running) {
+            document.removeEventListener("keydown", input, true);
+            return;
+          }
+          if (last !== undefined) trace.frames.push(time - last);
+          last = time;
+          trace.remount ||= board !== document.querySelector("#left cg-board");
+          const squares = new Map();
+          for (const piece of board.querySelectorAll("piece")) {
+            if (piece.cgFading || !piece.cgKey) continue;
+            const role = Object.keys(roles).find((r) => piece.classList.contains(r));
+            if (!role || squares.has(piece.cgKey)) trace.duplicateFrames++;
+            if (role)
+              squares.set(
+                piece.cgKey,
+                piece.classList.contains("white") ? roles[role].toUpperCase() : roles[role],
+              );
+          }
+          if (board.querySelector("piece.anim")) trace.activeFrames++;
+          const placement = Array.from({ length: 8 }, (_, rank) =>
+            Array.from("abcdefgh", (file) => squares.get(file + (8 - rank)) ?? "1")
+              .join("")
+              .replace(/1+/g, (empty) => empty.length),
+          ).join("/");
+          if (pending?.target === placement) {
+            trace.input.push(performance.now() - pending.start);
+            pending = undefined;
+          }
+          requestAnimationFrame(frame);
+        };
+        document.addEventListener("keydown", input, true);
+        requestAnimationFrame(frame);
+      },
+      [...large.mainFens.slice(1, 9), ...large.mainFens.slice(0, 8).reverse()],
+    );
+    await arrows("ArrowRight", 8);
+    await boardAt(large.mainFens[8]);
+    await arrows("ArrowLeft", 8);
+    await boardAt(large.mainFens[0]);
+    await sleep(300);
+    const trace = await js(() => {
+      const data = window.trainingTrace;
+      data.running = false;
+      return data;
+    });
+    assert.equal(trace.remount, false);
+    assert.ok(trace.input.length > 0);
+    assert.ok(trace.activeFrames > 0);
+    const percentile = (values, frac) =>
+      +[...values].sort((a, b) => a - b)[Math.ceil(values.length * frac) - 1].toFixed(1);
+    report.navigation[label] = {
+      samples: trace.input.length,
+      inputP50: percentile(trace.input, 0.5),
+      inputP95: percentile(trace.input, 0.95),
+      frameP95: percentile(trace.frames, 0.95),
+      worstFrame: percentile(trace.frames, 1),
+      activeFrames: trace.activeFrames,
+      duplicateFrames: trace.duplicateFrames,
+      boardRemounted: trace.remount,
+    };
+  }
+}

@@ -93,7 +93,30 @@ export function simplifiedHierarchy(
                 name = detected || entry.name;
             }
         }
-        const children = end.children.map((child) => project(child, detected ?? parentOpening));
+        const context = detected ?? parentOpening;
+        const projects = end.children.map((child) => project(child, context));
+        // A move-only fork is still a real PGN position. Promote its named
+        // descendants in this outline and keep the exact position in Detailed,
+        // move search, bookmarks and the active-position reveal.
+        const children = projects.flatMap((child) => {
+            if (
+                protectedEntry(child.entry) ||
+                protectedEntry(child.first) ||
+                !child.children.length
+            )
+                return [child];
+            const name = child.entry.opening && openingLabel(child.entry.opening.name);
+            const generic = !name || (context && normalize(name) === normalize(context));
+            return generic &&
+                child.children.some(
+                    (row) =>
+                        row.entry.opening &&
+                        normalize(openingLabel(row.entry.opening.name)) !==
+                            normalize(context ?? ""),
+                )
+                ? child.children
+                : [child];
+        });
         const counts = new Map<string, number>();
         for (const child of children) {
             const key = normalize(child.name);

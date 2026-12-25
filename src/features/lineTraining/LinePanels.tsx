@@ -17,7 +17,16 @@ import {
   UnstyledButton,
 } from "@mantine/core";
 import { IconBook, IconRoute, IconSettings } from "@tabler/icons-react";
-import { lazy, Suspense, type ReactNode, useEffect, useMemo, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  type ReactNode,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import classes from "./LinePanels.module.css";
 import { type Line, lineText, type Settings, status } from "./lines";
 import { loadLogs, type Review } from "./storage";
@@ -59,16 +68,18 @@ export function LineStats({ trainer }: Props) {
           ))}
         </SimpleGrid>
       </Stack>
-      <Group className={classes.counts} gap="sm" justify="space-between">
-        <Text size="xs" c="green">
-          Correct {correct}
-        </Text>
-        <Text size="xs" c="red">
-          Incorrect {incorrect}
-        </Text>
-        <Text size="xs">Accuracy {accuracy(correct, incorrect)}</Text>
-        {session && <Text size="xs">Streak {session.streak}</Text>}
-      </Group>
+      {session && (
+        <Group className={classes.counts} gap="sm" justify="space-between">
+          <Text size="xs" c="green">
+            Correct {correct}
+          </Text>
+          <Text size="xs" c="red">
+            Incorrect {incorrect}
+          </Text>
+          <Text size="xs">Accuracy {accuracy(correct, incorrect)}</Text>
+          <Text size="xs">Streak {session.streak}</Text>
+        </Group>
+      )}
     </Stack>
   );
 }
@@ -138,7 +149,9 @@ export function LineStart({
   file: string;
   chapter: number;
   name?: string;
-  openExplorer?: () => void;
+  expanded: boolean;
+  toggle: () => void;
+  children?: ReactNode;
 }) {
   const { stats, deck, lines, settings, marked, setSettings, viewer, showViewer, error } = trainer;
   const [options, toggle] = useState(false);
@@ -147,85 +160,10 @@ export function LineStart({
   const due = stats.Due + stats.Unseen;
   return (
     <Stack gap={6}>
-      <Suspense fallback={null}>
-        <LineScope trainer={trainer} {...scope} />
-      </Suspense>
-      <Group gap={6} wrap="nowrap">
-        <NativeSelect
-          size="xs"
-          flex={1}
-          aria-label="Start lines from"
-          value={settings.start}
-          onChange={(e) => trainer.selectStartingPoint(e.currentTarget.value as Settings["start"])}
-          data={[
-            { value: "beginning", label: "Beginning of repertoire" },
-            {
-              value: "marked",
-              label: marked ? "Marked starting position" : "Marked position (beginning)",
-            },
-            { value: "current", label: "Current board position" },
-          ]}
-        />
-        {settings.start === "current" && (
-          <Button
-            size="compact-xs"
-            variant="subtle"
-            color="teal"
-            onClick={() => trainer.selectStartingPoint("current")}
-          >
-            Use board position
-          </Button>
-        )}
-      </Group>
-      <LineStats trainer={trainer} />
-      {error && <Alert color="red">{error}</Alert>}
-      <Group className={classes.startRow} gap="xs" wrap="nowrap">
-        <Button
-          variant="light"
-          color="teal"
-          flex={1}
-          size="sm"
-          leftSection={<IconRoute size={18} />}
-          justify="space-between"
-          disabled={!deck || !due}
-          onClick={() => trainer.start(false)}
-          rightSection={
-            <Badge variant="white" color="teal" size="sm">
-              {due}
-            </Badge>
-          }
-        >
-          Start Line Practice
-        </Button>
-        <Button
-          variant="light"
-          color="gray"
-          size="sm"
-          leftSection={<IconBook size={16} />}
-          disabled={!deck || !lines.length}
-          aria-label="Practise All Lines"
-          title="Practise All Lines"
-          onClick={() => trainer.start(true)}
-        >
-          All
-        </Button>
-      </Group>
-      <Text size="xs" c="dimmed">
-        {!deck
-          ? error
-            ? "Line progress unavailable"
-            : "Loading line progress…"
-          : !lines.length
-            ? "No saved responses from this position."
-            : `${stats.Due} due · ${stats.Unseen} unseen · ${lines.length} eligible`}
-      </Text>
-      <Group gap="xs">
-        <Button variant="subtle" color="teal" size="compact-xs" onClick={() => showViewer(!viewer)}>
-          {viewer ? "Tree notation" : "Show all lines"}
-        </Button>
-        <Button variant="subtle" color="teal" size="compact-xs" onClick={() => showLogs(true)}>
-          Show line logs
-        </Button>
+      <Group justify="space-between" wrap="nowrap" gap={6}>
+        <Text size="xs" fw={600} truncate title={scope.name}>
+          {scope.name || "Repertoire"}
+        </Text>
         <Popover opened={options} onChange={toggle} position="top-end" withinPortal width={285}>
           <Popover.Target>
             <Button
@@ -235,11 +173,39 @@ export function LineStart({
               leftSection={<IconSettings size={14} />}
               onClick={() => toggle(!options)}
             >
-              Line options
+              Options
             </Button>
           </Popover.Target>
           <Popover.Dropdown>
             <Stack gap="xs">
+              <NativeSelect
+                size="xs"
+                label="Starting position"
+                aria-label="Start lines from"
+                value={settings.start}
+                onChange={(e) =>
+                  trainer.selectStartingPoint(e.currentTarget.value as Settings["start"])
+                }
+                data={[
+                  { value: "beginning", label: "Beginning of repertoire" },
+                  {
+                    value: "marked",
+                    label: marked ? "Marked starting position" : "Marked position (beginning)",
+                  },
+                  { value: "current", label: "Current board position" },
+                ]}
+              />
+              {settings.start === "current" && (
+                <Button
+                  size="compact-xs"
+                  variant="subtle"
+                  color="teal"
+                  onClick={() => trainer.selectStartingPoint("current")}
+                >
+                  Use board position
+                </Button>
+              )}
+
               <Switch
                 size="xs"
                 label="Merge transposed lines"
@@ -296,6 +262,64 @@ export function LineStart({
           </Popover.Dropdown>
         </Popover>
       </Group>
+      <Suspense fallback={null}>
+        <LineScope trainer={trainer} {...scope} />
+      </Suspense>
+      {settings.start !== "beginning" && (
+        <Text size="xs" c="dimmed">
+          {settings.start === "current"
+            ? "From selected board position"
+            : marked
+              ? "From marked position"
+              : "From beginning · no marked position"}
+        </Text>
+      )}
+      <LineStats trainer={trainer} />
+      {error && <Alert color="red">{error}</Alert>}
+      <Group className={classes.startRow} gap="xs" wrap="nowrap">
+        <Button
+          variant="light"
+          color="teal"
+          flex={1}
+          size="sm"
+          leftSection={<IconRoute size={18} />}
+          justify="space-between"
+          disabled={!deck || !due}
+          onClick={() => trainer.start(false)}
+          rightSection={
+            <Badge variant="white" color="teal" size="sm">
+              {due}
+            </Badge>
+          }
+        >
+          Start Line Practice
+        </Button>
+        <Button
+          variant="light"
+          color="gray"
+          size="sm"
+          leftSection={<IconBook size={16} />}
+          disabled={!deck || !lines.length}
+          aria-label="Practise All Lines"
+          title="Practise All Lines"
+          onClick={() => trainer.start(true)}
+        >
+          All
+        </Button>
+      </Group>
+      {(!deck || !lines.length) && !error && (
+        <Text size="xs" c="dimmed" role="status">
+          {!deck ? "Loading line progress…" : "No saved responses from this position."}
+        </Text>
+      )}
+      <Group gap="xs">
+        <Button variant="subtle" color="teal" size="compact-xs" onClick={() => showViewer(!viewer)}>
+          {viewer ? "Tree notation" : "Show all lines"}
+        </Button>
+        <Button variant="subtle" color="teal" size="compact-xs" onClick={() => showLogs(true)}>
+          Show line logs
+        </Button>
+      </Group>
       {logs && <LineLogs scope={trainer.scope} close={() => showLogs(false)} />}
     </Stack>
   );
@@ -307,14 +331,29 @@ export function LineSession({ trainer, children }: Props & { children: ReactNode
   const mistake = run.feedback ?? run.mistakes.at(-1);
   const failed = run.phase === "failed";
   const number = session.number;
+  const panel = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const container = panel.current?.closest('[role="tabpanel"]');
+    if (container) container.scrollTop = 0;
+  }, []);
   return (
-    <Stack gap="sm" className={classes.session} data-line-phase={run.phase}>
-      <LineStats trainer={trainer} />
+    <Stack ref={panel} gap="sm" className={classes.session} data-line-phase={run.phase}>
       <Paper withBorder p="sm" className={classes.question}>
         <Stack align="center" gap="xs" className={classes.controls}>
-          <Text size="xs" c="dimmed">
-            Line {number} of {session.total}
-          </Text>
+          <Group w="100%" justify="space-between" wrap="nowrap">
+            <Text size="xs" c="dimmed">
+              Line {number} of {session.total}
+            </Text>
+            <Button
+              size="compact-sm"
+              variant="light"
+              color="red"
+              onClick={trainer.stop}
+              disabled={!!pending && !error}
+            >
+              Stop
+            </Button>
+          </Group>
           {failed && (
             <Text fw={600} c="red">
               {run.ply === run.line.path.length ? "Completed with help" : "Line failed"}
@@ -380,18 +419,10 @@ export function LineSession({ trainer, children }: Props & { children: ReactNode
                 </Button>
               </>
             )}
-            <Button
-              size="compact-sm"
-              variant="light"
-              color="red"
-              onClick={trainer.stop}
-              disabled={!!pending && !error}
-            >
-              Stop
-            </Button>
           </Group>
         </Stack>
       </Paper>
+      <LineStats trainer={trainer} />
     </Stack>
   );
 }

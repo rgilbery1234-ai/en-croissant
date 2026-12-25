@@ -133,6 +133,7 @@ function BoardAnalysis() {
   const practicing = currentTabSelected === "practice" && practiceTabSelected === "train";
   const practiceState = useAtomValue(practiceStateAtom);
   const [showExplorer, setShowExplorer] = useState(false);
+  const [explorerOpen, setExplorerOpen] = useState(false);
   const [branchRequest, setBranchRequest] = useState<{
     scope: string;
     lines: Line[];
@@ -162,11 +163,17 @@ function BoardAnalysis() {
 
   const canExplore =
     !!isRepertoire && !editingMode && practiceState.phase === "idle" && !trainer.session;
+  const inlineExplorer = canExplore && practicing && trainer.lineStatsSelected;
+  const lineSessionActive = Boolean(trainer.session);
+  useEffect(() => {
+    if (lineSessionActive) setExplorerOpen(false);
+  }, [lineSessionActive]);
   const [focusExplorer, setFocusExplorer] = useState(false);
   function openExplorer(focus = false) {
     trainer.showViewer(false);
     setFocusExplorer(focus);
-    setShowExplorer(true);
+    if (inlineExplorer) setExplorerOpen(true);
+    else setShowExplorer(true);
   }
   useKeyboardShortcut(
     "mod+f",
@@ -178,7 +185,7 @@ function BoardAnalysis() {
     {
       enabled:
         canExplore &&
-        (!showExplorer || trainer.viewer) &&
+        (!(inlineExplorer ? explorerOpen : showExplorer) || trainer.viewer) &&
         !Object.values(keyMap).some((key) => /(?:ctrl|meta|cmd|mod)\+f\b/i.test(key.keys)),
     },
   );
@@ -348,7 +355,31 @@ function BoardAnalysis() {
             </Tabs.List>
             {isRepertoire && (
               <Tabs.Panel value="practice" flex={1} style={{ overflowY: "hidden" }}>
-                <PracticePanel trainer={trainer} openExplorer={() => openExplorer()} />
+                <PracticePanel
+                  trainer={trainer}
+                  explorerOpen={explorerOpen}
+                  toggleExplorer={() => {
+                    setFocusExplorer(false);
+                    setExplorerOpen((open) => !open);
+                  }}
+                  explorer={
+                    inlineExplorer &&
+                    explorerOpen &&
+                    tabFile && (
+                      <Explorer
+                        file={tabFile}
+                        chapter={chapter}
+                        directory={documentDir}
+                        focusSearch={focusExplorer}
+                        close={() => setExplorerOpen(false)}
+                        activate={activate}
+                        trainingPath={trainer.selectedBranch}
+                        clearTrainingScope={() => trainer.selectBranch([], false)}
+                        training
+                      />
+                    )
+                  }
+                />
               </Tabs.Panel>
             )}
             <Tabs.Panel value="info" flex={1} style={{ overflowY: "hidden" }}>
@@ -382,7 +413,7 @@ function BoardAnalysis() {
                 trainer={trainer}
                 openExplorer={canExplore ? () => openExplorer() : undefined}
               />
-            ) : showExplorer && canExplore && tabFile ? (
+            ) : showExplorer && !inlineExplorer && canExplore && tabFile ? (
               <Suspense
                 fallback={
                   <Text size="xs" c="dimmed">
@@ -415,7 +446,9 @@ function BoardAnalysis() {
               />
             )}
             {!trainer.session && (
-              <MoveControls readOnly={trainer.viewer || (showExplorer && canExplore)} />
+              <MoveControls
+                readOnly={trainer.viewer || (showExplorer && !inlineExplorer && canExplore)}
+              />
             )}
           </Stack>
         )}
