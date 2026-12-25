@@ -61,3 +61,20 @@ The Lines panel now uses the Positions trainer's spacing and primary button styl
 | Active Line Training                  | [Full HD](screenshots/training-repertoire-01612/polish/active-1920x1080.png)   | [Laptop](screenshots/training-repertoire-01612/polish/active-1366x768.png)   |
 
 The [targeted Windows UI run](https://github.com/rgilbery1234-ai/en-croissant/actions/runs/51808870571) verified that Start and All were visible with Explorer expanded at both viewport sizes. It distinguished the two Exchange pins by their moves, then confirmed that studying the pinned line preserved the selected scope. Active Line Training omitted the session score row and recorded both the failed attempt and the successful retry. All 103 automated tests passed. The earlier 360-variation and Stockfish benchmark remains the performance reference.
+
+## Dedicated line sessions
+
+Active practice gives the opening and current prompt separate places. The opening lookup uses only positions already reached, including the path to a marked starting point. The Moves Played pane lists the current attempt as numbered turns. Session progress counts lines advanced in the session and stays in a fixed row with Stop in the header. Tip and Solution are still available on the trainee's turn. The rating buttons retain the existing FSRS intervals and review behavior.
+
+The stronger Start button, clearer progress track, slightly taller Explorer rows and restrained scope highlight share the existing Positions palette. Explorer expansion and prompt changes use short opacity transitions. Reduced-motion preferences disable those effects. The collapsed Explorer takes only its disclosure row. The saved board and notation split stays as configured, including when the Explorer opens or closes.
+
+All 105 automated tests passed. At both resolutions, a focused native Windows test confirmed that the opening label followed the moves played, the board stayed mounted, and Stop, action controls and progress held their positions across a miss, retry, rating and next line. Both review records were saved and the annotated PGN was byte-for-byte unchanged. The test ran under an 8 GiB process-tree limit and peaked at 327 MiB of committed memory. The earlier 360-variation and Stockfish benchmark remains the performance reference. [Windows test run](https://github.com/rgilbery1234-ai/en-croissant/actions/runs/51812384933)
+
+| View                      | 1920 × 1080                                                                     | 1366 × 768                                                                    |
+| ------------------------- | ------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| Lines, Explorer collapsed | [Full HD](screenshots/training-repertoire-01612/session/lines-1920x1080.png)    | [Laptop](screenshots/training-repertoire-01612/session/lines-1366x768.png)    |
+| Explorer expanded         | [Full HD](screenshots/training-repertoire-01612/session/explorer-1920x1080.png) | [Laptop](screenshots/training-repertoire-01612/session/explorer-1366x768.png) |
+| Active training           | [Full HD](screenshots/training-repertoire-01612/session/active-1920x1080.png)   | [Laptop](screenshots/training-repertoire-01612/session/active-1366x768.png)   |
+| Retry                     | [Full HD](screenshots/training-repertoire-01612/session/retry-1920x1080.png)    | [Laptop](screenshots/training-repertoire-01612/session/retry-1366x768.png)    |
+| Completion and rating     | [Full HD](screenshots/training-repertoire-01612/session/rating-1920x1080.png)   | [Laptop](screenshots/training-repertoire-01612/session/rating-1366x768.png)   |
+| Progress on the next line | [Full HD](screenshots/training-repertoire-01612/session/progress-1920x1080.png) | [Laptop](screenshots/training-repertoire-01612/session/progress-1366x768.png) |
