@@ -78,6 +78,20 @@ export async function verifyTrainingRepertoire({
             if (!pane || !all) return false;
             pane.scrollTop = 0;
             const bounds = pane.getBoundingClientRect();
+            const pins = [...pane.querySelectorAll("[data-pinned-detail]")];
+            const lastPin = pins.at(-1);
+            if (lastPin) {
+              // Frame the pins in the laptop capture without scrolling past Start or All.
+              const pinBottom = lastPin.getBoundingClientRect().bottom;
+              const startTop = Math.min(
+                start.getBoundingClientRect().top,
+                all.getBoundingClientRect().top,
+              );
+              pane.scrollTop = Math.max(
+                0,
+                Math.min(pinBottom - bounds.bottom + 5, startTop - bounds.top - 5),
+              );
+            }
             return [start, all].every((node) => {
               const box = node.getBoundingClientRect();
               return box.top >= bounds.top && box.bottom <= bounds.bottom;
