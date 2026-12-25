@@ -17,3 +17,18 @@ If several move orders already have FSRS progress, the most recently reviewed el
 ## Verification
 
 The targeted workflow exercises the two Practice views, White and Black transpositions, progress and queue counts, Explorer selection, annotated PGNs and restart persistence on the native Windows app. It runs with an 8 GiB Windows Job Object memory limit. Test fixtures are generated without a reference database.
+
+All 101 automated tests and the lint, type and formatting checks passed. The [Windows workflow for b05c2763](https://github.com/rgilbery1234-ai/en-croissant/actions/runs/51700056779) ran the checksum-verified v0.16.10 baseline and the v0.16.11 test executable.
+
+- The White fixture went from two eligible lines to one. Turning merging off restored both due cards. The Black fixture also produced one eligible line and successfully started Line Practice.
+- Explicit group and variation selection changed the Lines scope. Studying another variation moved the board and preserved the selected scope. **Entire repertoire** restored the full chapter pool.
+- Normal application restart preserved the selected branch, the merge preference, both original schedule IDs and both review records. The 360-variation PGN and the annotated transposition fixture matched their original file contents after the checks.
+- The candidate's process tree peaked at 454 MiB committed and 652 MiB sampled aggregate working set. The Windows runner had four logical CPUs and approximately 16 GiB physical RAM. The enforced cap was 8 GiB of committed memory for the Chessora job. The aggregate working-set figure can include shared pages counted by more than one process.
+
+### Native Windows screenshots
+
+- [Before · v0.16.10 combined Practice panel](screenshots/training-refinement-01611/01-before-combined.png)
+- [After · Lines](screenshots/training-refinement-01611/02-after-lines.png)
+- [After · Positions](screenshots/training-refinement-01611/03-after-positions.png)
+- [After · Expandable transposed move orders](screenshots/training-refinement-01611/04-alternative-move-orders.png)
+- [After · Shared Explorer scope at a 960 × 850 viewport](screenshots/training-refinement-01611/05-explorer-scope.png)
