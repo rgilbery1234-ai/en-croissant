@@ -420,7 +420,7 @@ export async function verifyTrainingRepertoire({
   const saved = await openRepertoire(documents, title, french);
   await view("Lines");
   await expand();
-  await expandAll();
+  if (!uiOnly) await expandAll();
   if (!candidate) await capture("03-hierarchy");
   await lookup("Exchange study");
   const group = '[data-index]:has([data-explorer-row][aria-label$="3.exd5"])';
@@ -478,14 +478,16 @@ export async function verifyTrainingRepertoire({
     await boardAt(pieces(fen("e4 e6 d4 d5 exd5 exd5 Nf3 Nf6")));
     assert.equal(await label(), scopeBeforeStudy);
 
-    await clickInView(explorer + ' [aria-label="Explorer options"]');
-    await clickText('[role="menuitem"]', "Detailed");
-    await wait(
-      () => !!document.querySelector("[data-training-explorer][data-detailed]"),
-      "Detailed hierarchy",
-    );
-    await click(explorer + ' [aria-label="Explorer options"]');
-    await clickText('[role="menuitem"]', "Simplified");
+    if (!uiOnly) {
+      await clickInView(explorer + ' [aria-label="Explorer options"]');
+      await clickText('[role="menuitem"]', "Detailed");
+      await wait(
+        () => !!document.querySelector("[data-training-explorer][data-detailed]"),
+        "Detailed hierarchy",
+      );
+      await click(explorer + ' [aria-label="Explorer options"]');
+      await clickText('[role="menuitem"]', "Simplified");
+    }
   } else {
     await capture("04-pinned-compact", 960, 850);
   }
