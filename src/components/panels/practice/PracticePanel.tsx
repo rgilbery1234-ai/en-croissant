@@ -66,7 +66,7 @@ import { getTabFile, getTabGameNumber } from "@/utils/tabs";
 import { indexRepertoire, repertoirePositionKey } from "@/utils/repertoireIndex";
 import { getNodeAtPath } from "@/utils/treeReducer";
 import lineClasses from "@/features/lineTraining/LinePanels.module.css";
-import { LineSession, LineStart, LineStats } from "@/features/lineTraining/LinePanels";
+import { LineSession, LineStart } from "@/features/lineTraining/LinePanels";
 import type { LineTraining } from "@/features/lineTraining/useLineTraining";
 import RepertoireInfo from "./RepertoireInfo";
 

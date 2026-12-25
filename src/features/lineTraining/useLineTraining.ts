@@ -80,6 +80,11 @@ export function useLineTraining(enabled: boolean, file: string, chapter: number)
                 : beginning,
     );
     const marked = useStore(store, (s) => Boolean(s.headers.start?.length));
+    useLayoutEffect(() => {
+        if (enabled && settings.start === "current" && currentStart?.scope !== scope) {
+            setCurrentStart({ scope, path: store.getState().position });
+        }
+    }, [enabled, settings.start, currentStart, scope, store]);
     // Use the same invalidation as Classic. Engine scores and annotations cannot
     // interrupt a line or make the catalog rebuild on each input.
     const catalog = useMemo(
@@ -88,9 +93,10 @@ export function useLineTraining(enabled: boolean, file: string, chapter: number)
     );
     const [scopes, setScopes] = useAtom(lineScopes);
     const branch = scopes[scope];
+    const branchRoot = useStore(store, (state) => (branch ? state.root : undefined));
     const selectedBranch = useMemo(() => {
-        if (!branch || !catalog) return undefined;
-        let node = catalog.root;
+        if (!branch || !branchRoot) return undefined;
+        let node = branchRoot;
         const path: number[] = [];
         for (const san of branch) {
             const index = node.children.findIndex((child) => child.san === san);
@@ -99,7 +105,7 @@ export function useLineTraining(enabled: boolean, file: string, chapter: number)
             node = node.children[index];
         }
         return path;
-    }, [branch, catalog]);
+    }, [branch, branchRoot]);
     function selectStartingPoint(start: typeof settings.start) {
         if (start === "current") setCurrentStart({ scope, path: store.getState().position });
         setSettings((previous) => ({ ...previous, start }));

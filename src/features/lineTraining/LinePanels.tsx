@@ -150,20 +150,33 @@ export function LineStart({
       <Suspense fallback={null}>
         <LineScope trainer={trainer} {...scope} />
       </Suspense>
-      <NativeSelect
-        size="xs"
-        aria-label="Start lines from"
-        value={settings.start}
-        onChange={(e) => trainer.selectStartingPoint(e.currentTarget.value as Settings["start"])}
-        data={[
-          { value: "beginning", label: "Beginning of repertoire" },
-          {
-            value: "marked",
-            label: marked ? "Marked starting position" : "Marked position (beginning)",
-          },
-          { value: "current", label: "Current board position" },
-        ]}
-      />
+      <Group gap={6} wrap="nowrap">
+        <NativeSelect
+          size="xs"
+          flex={1}
+          aria-label="Start lines from"
+          value={settings.start}
+          onChange={(e) => trainer.selectStartingPoint(e.currentTarget.value as Settings["start"])}
+          data={[
+            { value: "beginning", label: "Beginning of repertoire" },
+            {
+              value: "marked",
+              label: marked ? "Marked starting position" : "Marked position (beginning)",
+            },
+            { value: "current", label: "Current board position" },
+          ]}
+        />
+        {settings.start === "current" && (
+          <Button
+            size="compact-xs"
+            variant="subtle"
+            color="teal"
+            onClick={() => trainer.selectStartingPoint("current")}
+          >
+            Use board position
+          </Button>
+        )}
+      </Group>
       <LineStats trainer={trainer} />
       {error && <Alert color="red">{error}</Alert>}
       <Group className={classes.startRow} gap="xs" wrap="nowrap">

@@ -206,21 +206,17 @@ export async function verifyRefinement({
     );
     await wait(() => !!document.querySelector("[data-explorer-row]"), "Explorer results");
   };
+  const result = (notation) => explorer + ' [data-explorer-row][aria-label$="' + notation + '"]';
+  const chooseResult = (notation) =>
+    click(
+      explorer +
+        ' [data-index]:has([data-explorer-row][aria-label$="' +
+        notation +
+        '"]) button[aria-label^="Actions for"]',
+    );
   await button("Choose branch");
-  await query("e4 d6");
-  await wait(
-    () =>
-      document
-        .querySelector('[data-repertoire-explorer] [role="status"]')
-        ?.textContent.includes("1 result") ||
-      Array.from(document.querySelectorAll("[data-explorer-row]")).some((row) =>
-        row.getAttribute("aria-label").includes("1... d6"),
-      ),
-    "alternate route in Explorer",
-  );
-  const chooseResult = () =>
-    click(explorer + ' [data-index]:has([data-explorer-row]) button[aria-label^="Actions for"]');
-  await chooseResult();
+  await query("Other study order");
+  await chooseResult("1.e4 1...d6");
   await clickText('[role="menuitem"]', "Set Lines training scope");
   await wait(
     () =>
@@ -233,8 +229,8 @@ export async function verifyRefinement({
   const priorScope = await js(
     () => document.querySelector('[aria-label="Line training scope"]').innerText,
   );
-  await query("e4 Nf6");
-  await click(explorer + " [data-explorer-row]");
+  await query("Direct study order");
+  await click(result("1.e4 1...Nf6"));
   await boardAt(pieces(fen("e4 Nf6")));
   assert.equal(
     await js(() => document.querySelector('[aria-label="Line training scope"]').innerText),
@@ -271,15 +267,15 @@ export async function verifyRefinement({
   await text("2 due · 0 unseen · 2 eligible");
   await showOptions();
   await button("Choose branch");
-  await query("e4 d6");
-  await chooseResult();
+  await query("e4 d6 Nf3 Nf6 d3 e5 Nc3");
+  await chooseResult("4.Nc3");
   await clickText('[role="menuitem"]', "Set Lines training scope");
   await text("1 due · 0 unseen · 1 eligible");
   assert.deepEqual(await lineSnapshot(js), original);
   writeFileSync(join(output, "schedules.json"), JSON.stringify(original));
   report.verification = {
     whiteEligible: [2, 1],
-    blackEligible: [2, 1],
+    blackEligible: 1,
     originalReviews: 2,
     originalSchedules: 2,
     annotatedVariations: 360,

@@ -442,9 +442,16 @@ export default function Explorer({
   ]);
 
   const trainingCounts = useMemo(() => {
-    const cache = new Map<Entry, { eligible: number; due: number; practised: number }>();
-    return ({ model, deck }: Source, entry: Entry) => {
-      const cached = cache.get(entry);
+    type Counts = { eligible: number; due: number; practised: number };
+    const cache = new WeakMap<Source, Map<Entry, Counts>>();
+    return (source: Source, entry: Entry) => {
+      const { model, deck } = source;
+      let countsByEntry = cache.get(source);
+      if (!countsByEntry) {
+        countsByEntry = new Map();
+        cache.set(source, countsByEntry);
+      }
+      const cached = countsByEntry.get(entry);
       if (cached) return cached;
       const pool = model.leaves
         .slice(entry.start, entry.end)
@@ -463,10 +470,10 @@ export default function Explorer({
         if (state === "Due") counts.due++;
         if (state === "Practiced") counts.practised++;
       }
-      cache.set(entry, counts);
+      countsByEntry.set(entry, counts);
       return counts;
     };
-  }, [chapters, merge, now]);
+  }, [merge, now]);
 
   const list = useVirtualizer({
     count: rows.length,

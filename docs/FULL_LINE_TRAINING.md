@@ -4,7 +4,7 @@ This is a feature branch based on signed Stable v0.16.7. It does not publish an 
 
 ## Practise a variation
 
-Open a repertoire chapter and choose **Practice → Train**. The **Positions** and **Lines** switch changes the statistics at the top. Both sets of start buttons remain available.
+Open a repertoire chapter and choose **Practice → Train**. Choose **Positions** for Classic practice or **Lines** for line practice. For the current scope controls and default merging of transposed move orders, see [Training refinement](TRAINING_REFINEMENT.md).
 
 1. For a French Defence example, navigate to **1.e4 e6 2.d4 d5 3.Nc3 Bb4** and select **Current board position** in Lines. You can also choose the beginning of the game (including a custom FEN) or the marked start. If there is no marker, the marked option uses the beginning.
 2. **Start Line Practice** draws from due and unseen lines. **All** beside it includes eligible lines with future due dates. Both buttons respect the length set in **Line options**.

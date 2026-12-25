@@ -35,6 +35,7 @@ function render(chapter: number) {
 beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.useFakeTimers();
+  localStorage.clear();
   store = createTreeStore();
   store.getState().makeMoves({ payload: ["e4", "c5", "Nf3"] });
   store.setState({ position: [0], dirty: false });
@@ -134,4 +135,45 @@ it("limits an explorer session to the supplied line IDs and treats unseen lines 
   await act(async () => trainer.start(true, undefined, { lines: [line], dueOnly: true }));
   expect(trainer.session?.run.line.id).toBe(line.id);
   expect(trainer.deck?.get(line.id)?.incorrect).toBe(1);
+});
+
+it("shares the explicit branch with the queue and never retargets it during study", async () => {
+  await act(async () => {
+    trainer.stop();
+    store.getState().goToMove([]);
+    store.getState().makeMoves({ payload: ["e4", "e5", "Nf3"] });
+  });
+  expect(trainer.lines).toHaveLength(2);
+  const second = trainer.lines[1];
+  await act(async () => trainer.selectBranch(second.path.slice(0, 2)));
+  expect(trainer.lines.map((line) => line.id)).toEqual([second.id]);
+
+  await act(async () => store.getState().goToMove([0, 0]));
+  expect(trainer.lines.map((line) => line.id)).toEqual([second.id]);
+  expect(trainer.selectedBranch).toEqual(second.path.slice(0, 2));
+  await act(async () => trainer.start(true));
+  expect(trainer.session?.run.line.id).toBe(second.id);
+
+  await act(async () => {
+    trainer.stop();
+    trainer.selectBranch([], false);
+  });
+  expect(trainer.lines).toHaveLength(2);
+  expect(trainer.selectedBranch).toBeUndefined();
+  expect(store.getState().position).toEqual([0, 0]);
+});
+
+it("captures the board starting position until the user explicitly chooses it again", async () => {
+  await act(async () => {
+    trainer.stop();
+    trainer.selectStartingPoint("current");
+  });
+  const [partial] = trainer.lines;
+  expect(trainer.anchor).toEqual([0]);
+  await act(async () => store.getState().goToMove([]));
+  expect(trainer.anchor).toEqual([0]);
+  expect(trainer.lines[0].id).toBe(partial.id);
+  await act(async () => trainer.selectStartingPoint("current"));
+  expect(trainer.anchor).toEqual([]);
+  expect(trainer.lines[0].id).not.toBe(partial.id);
 });
