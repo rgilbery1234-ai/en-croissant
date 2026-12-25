@@ -51,28 +51,32 @@ export default function LineScope({
       crumbs.push({ entry, label: entry.notation.split(" ").at(-1) ?? entry.name });
   }
   return (
-    <Stack gap={3}>
+    <Stack gap={2} className={classes.scope}>
       <UnstyledButton className={classes.scopeToggle} onClick={toggle} aria-expanded={expanded}>
         <Group gap="xs" wrap="nowrap">
-          <IconHierarchy size={16} color="var(--mantine-color-teal-text)" />
-          <Stack gap={2} flex={1} miw={0}>
-            <Text size="xs" c="teal" fw={600}>
-              Repertoire Explorer
-            </Text>
-            <Text size="xs" truncate title={crumbs.map(({ label }) => label).join(" › ") || name}>
-              {crumbs
-                .slice(-3)
-                .map(({ label }) => label)
-                .join(" › ") || "Entire repertoire"}
-            </Text>
-          </Stack>
+          <IconHierarchy size={15} />
+          <Text size="xs" fw={500}>
+            Repertoire Explorer
+          </Text>
+          <Text
+            size="xs"
+            c="dimmed"
+            flex={1}
+            truncate
+            title={crumbs.map(({ label }) => label).join(" › ") || name}
+          >
+            {crumbs
+              .slice(-3)
+              .map(({ label }) => label)
+              .join(" › ") || "Entire repertoire"}
+          </Text>
           {expanded ? <IconChevronDown size={15} /> : <IconChevronRight size={15} />}
         </Group>
       </UnstyledButton>
       {expanded && children}
       {expanded && crumbs.length > 0 && (
         <Group gap={4} component="nav" aria-label="Line training scope">
-          <UnstyledButton fz="xs" c="teal" onClick={() => trainer.selectBranch([], false)}>
+          <UnstyledButton fz="xs" c="dimmed" onClick={() => trainer.selectBranch([], false)}>
             Entire repertoire
           </UnstyledButton>
           {crumbs.slice(-3).map(({ entry, label }) => (
@@ -82,7 +86,7 @@ export default function LineScope({
               </Text>
               <UnstyledButton
                 fz="xs"
-                c="teal"
+                c="dimmed"
                 onClick={() => trainer.selectBranch(entry.path)}
                 title={entry.notation}
               >

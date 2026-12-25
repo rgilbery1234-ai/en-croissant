@@ -35,50 +35,32 @@ import type { LineTraining } from "./useLineTraining";
 const LineScope = lazy(() => import("./LineScope"));
 
 type Props = { trainer: LineTraining };
-const accuracy = (right: number, wrong: number) =>
-  right + wrong ? Math.round((100 * right) / (right + wrong)) + "%" : "—";
-
-export function LineStats({ trainer }: Props) {
+function LineStats({ trainer }: Props) {
   const { stats, session, lines } = trainer;
   const completed = stats.Due + stats.Practiced;
   const progress = lines.length ? Math.round((100 * completed) / lines.length) : 0;
-  const { correct, incorrect } = session ?? stats;
   return (
-    <Stack gap="xs">
-      <Stack gap="xs" className={classes.summary}>
-        <Group justify="space-between">
-          <Text size="xs" fw={500}>
-            Progress (lines)
-          </Text>
-          <Text size="xs" c="dimmed">
-            {completed} / {lines.length} · {progress}%
-          </Text>
-        </Group>
-        <Progress size="sm" value={progress} color="teal" />
-        <SimpleGrid cols={3} spacing="xs">
-          {(["Practiced", "Due", "Unseen"] as const).map((label, i) => (
-            <Paper key={label} withBorder px="xs" py={6}>
-              <Text fz={10} tt="uppercase" c="dimmed" fw={600}>
-                {label}
-              </Text>
-              <Text fw={700} c={["teal", "yellow", "gray"][i]}>
+    <Stack gap={5} className={classes.summary}>
+      <Group justify="space-between">
+        <Text size="xs" fw={500}>
+          Progress (lines)
+        </Text>
+        <Text size="xs" c="dimmed">
+          {completed} / {lines.length} · {progress}%
+        </Text>
+      </Group>
+      <Progress size="sm" value={progress} />
+      {!session && (
+        <SimpleGrid cols={3} spacing="xs" className={classes.progressCounts}>
+          {(["Practiced", "Due", "Unseen"] as const).map((label) => (
+            <Text key={label} component="div" size="xs" c="dimmed">
+              {label}
+              <Text component="div" size="sm" c="bright" fw={600}>
                 {stats[label]}
               </Text>
-            </Paper>
+            </Text>
           ))}
         </SimpleGrid>
-      </Stack>
-      {session && (
-        <Group className={classes.counts} gap="sm" justify="space-between">
-          <Text size="xs" c="green">
-            Correct {correct}
-          </Text>
-          <Text size="xs" c="red">
-            Incorrect {incorrect}
-          </Text>
-          <Text size="xs">Accuracy {accuracy(correct, incorrect)}</Text>
-          <Text size="xs">Streak {session.streak}</Text>
-        </Group>
       )}
     </Stack>
   );
@@ -169,7 +151,6 @@ export function LineStart({
             <Button
               size="compact-xs"
               variant="subtle"
-              color="teal"
               leftSection={<IconSettings size={14} />}
               onClick={() => toggle(!options)}
             >
@@ -199,7 +180,6 @@ export function LineStart({
                 <Button
                   size="compact-xs"
                   variant="subtle"
-                  color="teal"
                   onClick={() => trainer.selectStartingPoint("current")}
                 >
                   Use board position
@@ -262,9 +242,6 @@ export function LineStart({
           </Popover.Dropdown>
         </Popover>
       </Group>
-      <Suspense fallback={null}>
-        <LineScope trainer={trainer} {...scope} />
-      </Suspense>
       {settings.start !== "beginning" && (
         <Text size="xs" c="dimmed">
           {settings.start === "current"
@@ -279,7 +256,6 @@ export function LineStart({
       <Group className={classes.startRow} gap="xs" wrap="nowrap">
         <Button
           variant="light"
-          color="teal"
           flex={1}
           size="sm"
           leftSection={<IconRoute size={18} />}
@@ -287,7 +263,7 @@ export function LineStart({
           disabled={!deck || !due}
           onClick={() => trainer.start(false)}
           rightSection={
-            <Badge variant="white" color="teal" size="sm">
+            <Badge variant="white" size="sm">
               {due}
             </Badge>
           }
@@ -313,13 +289,16 @@ export function LineStart({
         </Text>
       )}
       <Group gap="xs">
-        <Button variant="subtle" color="teal" size="compact-xs" onClick={() => showViewer(!viewer)}>
+        <Button variant="subtle" size="compact-xs" onClick={() => showViewer(!viewer)}>
           {viewer ? "Tree notation" : "Show all lines"}
         </Button>
-        <Button variant="subtle" color="teal" size="compact-xs" onClick={() => showLogs(true)}>
+        <Button variant="subtle" size="compact-xs" onClick={() => showLogs(true)}>
           Show line logs
         </Button>
       </Group>
+      <Suspense fallback={null}>
+        <LineScope trainer={trainer} {...scope} />
+      </Suspense>
       {logs && <LineLogs scope={trainer.scope} close={() => showLogs(false)} />}
     </Stack>
   );
@@ -338,7 +317,7 @@ export function LineSession({ trainer, children }: Props & { children: ReactNode
   }, []);
   return (
     <Stack ref={panel} gap="sm" className={classes.session} data-line-phase={run.phase}>
-      <Paper withBorder p="sm" className={classes.question}>
+      <Paper p="xs" className={classes.question}>
         <Stack align="center" gap="xs" className={classes.controls}>
           <Group w="100%" justify="space-between" wrap="nowrap">
             <Text size="xs" c="dimmed">
@@ -346,7 +325,7 @@ export function LineSession({ trainer, children }: Props & { children: ReactNode
             </Text>
             <Button
               size="compact-sm"
-              variant="light"
+              variant="subtle"
               color="red"
               onClick={trainer.stop}
               disabled={!!pending && !error}
@@ -396,12 +375,7 @@ export function LineSession({ trainer, children }: Props & { children: ReactNode
           <Group gap="xs" justify="center">
             {run.phase === "user" && (
               <>
-                <Button
-                  variant="light"
-                  size="compact-sm"
-                  color="yellow"
-                  onClick={() => trainer.hint(false)}
-                >
+                <Button variant="light" size="compact-sm" onClick={() => trainer.hint(false)}>
                   Tip
                 </Button>
                 <Button variant="light" size="compact-sm" onClick={() => trainer.hint(true)}>
@@ -414,7 +388,7 @@ export function LineSession({ trainer, children }: Props & { children: ReactNode
                 <Button variant="light" size="compact-xs" onClick={trainer.retry}>
                   Retry line
                 </Button>
-                <Button variant="light" size="compact-xs" color="teal" onClick={trainer.next}>
+                <Button variant="light" size="compact-xs" onClick={trainer.next}>
                   {session.remaining.length && number < session.total ? "Next line" : "Finish"}
                 </Button>
               </>

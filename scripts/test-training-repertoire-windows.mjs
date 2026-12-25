@@ -34,6 +34,7 @@ export async function verifyTrainingRepertoire({
   work,
 }) {
   const candidate = report.version === "0.16.12";
+  const uiOnly = process.env.CHESSORA_TRAINING_UI_ONLY === "1";
   const button = (name) => clickText(controls, name);
   const view = (name) => clickText("#topRight label", name);
   const phase = (name) =>
@@ -54,6 +55,48 @@ export async function verifyTrainingRepertoire({
       await sleep(350);
     }
   };
+  async function capturePolish(name, checkControls = false) {
+    for (const [width, height] of [
+      [1920, 1080],
+      [1366, 768],
+    ]) {
+      await webViewCommand(socket, "Emulation.setDeviceMetricsOverride", {
+        width,
+        height,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+      try {
+        await sleep(300);
+        if (checkControls) {
+          const visibility = await js(() => {
+            const start = [...document.querySelectorAll("#topRight button")].find((el) =>
+              el.textContent.trim().startsWith("Start Line Practice"),
+            );
+            const all = document.querySelector('#topRight [aria-label="Practise All Lines"]');
+            const pane = start?.closest('[role="tabpanel"]');
+            if (!pane || !all) return false;
+            pane.scrollTop = 0;
+            const bounds = pane.getBoundingClientRect();
+            return [start, all].every((node) => {
+              const box = node.getBoundingClientRect();
+              return box.top >= bounds.top && box.bottom <= bounds.bottom;
+            });
+          });
+          assert.equal(visibility, true, `Start and All are visible at ${width}×${height}`);
+          await sleep(100);
+        }
+        const shot = await webViewCommand(socket, "Page.captureScreenshot");
+        writeFileSync(
+          join(output, `${name}-${width}x${height}.png`),
+          Buffer.from(shot.data, "base64"),
+        );
+      } finally {
+        await webViewCommand(socket, "Emulation.clearDeviceMetricsOverride");
+        await sleep(350);
+      }
+    }
+  }
   async function move(from, to) {
     const positions = await js(
       (from, to) => {
@@ -142,80 +185,85 @@ export async function verifyTrainingRepertoire({
     return;
   }
 
-  const reference = join(work, "reference.pgn");
-  const database = join(work, "Reference.db3");
-  writeFileSync(reference, '[Event "Reference"]\n\n1. e4 e5 2. Nf3 *\n');
-  await invoke(socket, "convert_pgn", {
-    files: [reference],
-    dbPath: database,
-    title: "Reference",
-    description: null,
-    timestamp: null,
-  });
-  report.referenceGames = (await invoke(socket, "get_db_info", { file: database })).game_count;
-  assert.equal(report.referenceGames, 1);
-  await js(
-    (database) => localStorage.setItem("reference-database", JSON.stringify(database)),
-    database,
-  );
+  if (!uiOnly) {
+    const reference = join(work, "reference.pgn");
+    const database = join(work, "Reference.db3");
+    writeFileSync(reference, '[Event "Reference"]\n\n1. e4 e5 2. Nf3 *\n');
+    await invoke(socket, "convert_pgn", {
+      files: [reference],
+      dbPath: database,
+      title: "Reference",
+      description: null,
+      timestamp: null,
+    });
+    report.referenceGames = (await invoke(socket, "get_db_info", { file: database })).game_count;
+    assert.equal(report.referenceGames, 1);
+    await js(
+      (database) => localStorage.setItem("reference-database", JSON.stringify(database)),
+      database,
+    );
+  }
 
   const small = await openRepertoire(documents, "Practice verification", drill);
-  report.navigation = {};
-  await profileNavigation(
-    "small, Explorer closed",
-    [rootPlacement, ...["e4", "e4 e5", "e4 e5 Nf3"].map((moves) => pieces(fen(moves)))],
-    3,
-  );
-  await capture("01-positions");
-  await button("Start Practice");
-  await wait(
-    () => document.querySelector("#topRight").innerText.includes("Make your move"),
-    "Classic prompt",
-  );
-  const started = performance.now();
-  // The first prompt can be either White answer. Read the legal board moves.
-  if (
-    await js(
+  let classic;
+  if (!uiOnly) {
+    report.navigation = {};
+    await profileNavigation(
+      "small, Explorer closed",
+      [rootPlacement, ...["e4", "e4 e5", "e4 e5 Nf3"].map((moves) => pieces(fen(moves)))],
+      3,
+    );
+    await capture("01-positions");
+    await button("Start Practice");
+    await wait(
+      () => document.querySelector("#topRight").innerText.includes("Make your move"),
+      "Classic prompt",
+    );
+    const started = performance.now();
+    // The first prompt can be either White answer. Read the legal board moves.
+    if (
+      await js(
+        () =>
+          !!document.querySelector("#left piece.black.pawn") &&
+          [...document.querySelectorAll("#left piece.black.pawn")].some((p) => p.cgKey === "e5"),
+      )
+    ) {
+      await move("g1", "f3");
+    } else {
+      await move("e2", "e4");
+    }
+    await wait(
+      () => document.querySelector("#topRight").innerText.includes("How difficult"),
+      "Classic rating",
+    );
+    report.classicMsIncludingDriver = Math.round(performance.now() - started);
+    await button("Good");
+    classic = await wait(
+      (key) => {
+        const value = localStorage.getItem(key);
+        return JSON.parse(value || "{}").logs?.length && value;
+      },
+      "saved Classic review",
+      small.deckKey,
+    );
+    const stop = await js(
       () =>
-        !!document.querySelector("#left piece.black.pawn") &&
-        [...document.querySelectorAll("#left piece.black.pawn")].some((p) => p.cgKey === "e5"),
-    )
-  ) {
-    await move("g1", "f3");
-  } else {
-    await move("e2", "e4");
+        [...document.querySelectorAll("#topRight button")].find(
+          (el) => el.textContent.trim() === "Stop",
+        )?.outerHTML,
+    );
+    if (stop) await button("Stop");
+    await openRepertoire(documents, "Practice verification");
+    const all = "#topRight button[aria-label='Practice Full Repertoire']";
+    const fullStarted = performance.now();
+    await click(all);
+    await wait(
+      () => document.querySelector("#topRight").innerText.includes("Make your move"),
+      "full repertoire prompt",
+    );
+    report.fullPromptMsIncludingDriver = Math.round(performance.now() - fullStarted);
+    await button("Stop");
   }
-  await wait(
-    () => document.querySelector("#topRight").innerText.includes("How difficult"),
-    "Classic rating",
-  );
-  report.classicMsIncludingDriver = Math.round(performance.now() - started);
-  await button("Good");
-  const classic = await wait(
-    (key) => {
-      const value = localStorage.getItem(key);
-      return JSON.parse(value || "{}").logs?.length && value;
-    },
-    "saved Classic review",
-    small.deckKey,
-  );
-  const stop = await js(
-    () =>
-      [...document.querySelectorAll("#topRight button")].find(
-        (el) => el.textContent.trim() === "Stop",
-      )?.outerHTML,
-  );
-  if (stop) await button("Stop");
-  await openRepertoire(documents, "Practice verification");
-  const all = "#topRight button[aria-label='Practice Full Repertoire']";
-  const fullStarted = performance.now();
-  await click(all);
-  await wait(
-    () => document.querySelector("#topRight").innerText.includes("Make your move"),
-    "full repertoire prompt",
-  );
-  report.fullPromptMsIncludingDriver = Math.round(performance.now() - fullStarted);
-  await button("Stop");
 
   await view("Lines");
   if (candidate)
@@ -225,13 +273,14 @@ export async function verifyTrainingRepertoire({
         document.querySelector("#topRight").innerText.includes("Repertoire Explorer"),
       "collapsed Explorer",
     );
-  await capture("02-lines-collapsed");
+  if (uiOnly) await capturePolish("lines");
+  else await capture("02-lines-collapsed");
   if (candidate) {
     await button("Options");
   } else {
     await button("Line options");
   }
-  await capture("05-options", 960, 850);
+  if (!uiOnly) await capture("05-options", 960, 850);
   await js(() => {
     const select = [...document.querySelectorAll("select")].find((node) =>
       [...node.options].some((o) => o.value === "sequential"),
@@ -250,10 +299,14 @@ export async function verifyTrainingRepertoire({
   await button("Start Line Practice");
   await phase("user");
   assert.equal(await js(() => !!document.querySelector("[data-training-explorer]")), false);
-  await capture("06-active", 960, 850);
+  if (uiOnly) {
+    const text = await js(() => document.querySelector("[data-line-phase]").innerText);
+    assert.doesNotMatch(text, /Accuracy|Streak|(?:Correct|Incorrect)\s+\d/);
+    await capturePolish("active");
+  } else await capture("06-active", 960, 850);
   await move("a2", "a3");
   await phase("failed");
-  await capture("07-incorrect", 960, 850);
+  if (!uiOnly) await capture("07-incorrect", 960, 850);
   await button("Retry line");
   await phase("user");
   await boardAt(rootPlacement);
@@ -264,7 +317,7 @@ export async function verifyTrainingRepertoire({
   await move("g1", "f3");
   await phase("rate");
   report.lineRatingMsIncludingDriver = Math.round(performance.now() - lineStarted);
-  await capture("08-rating", 960, 850);
+  if (!uiOnly) await capture("08-rating", 960, 850);
   await button("Good");
   await wait(() => !document.querySelector("[data-line-phase]"), "line review committed");
   const lines = await lineSnapshot(js);
@@ -277,85 +330,91 @@ export async function verifyTrainingRepertoire({
   );
   await button("Tree notation");
 
-  const annotated = await openRepertoire(documents, "Explorer large training", large.source);
-  await profileNavigation("large, Explorer closed");
-  if (candidate) {
-    await click('#topRight [role="tab"][id$="tab-analysis"]');
-    await profileNavigation("large, normal study");
-    await click('#topRight [role="tab"][id$="tab-practice"]');
-  }
-  await view("Lines");
-  await expand();
-  await wait(() => !!document.querySelector("[data-repertoire-explorer]"), "Explorer loaded");
-  // In v0.16.11 the standalone Explorer makes the arrow buttons read-only, but
-  // the shared keyboard navigation remains available on the board.
-  await profileNavigation("large, Explorer open");
-  if (process.env.CHESSORA_TEST_STOCKFISH) {
-    const engine = "training-refinement-stockfish";
-    const tab = "training-refinement-profile";
-    const request = invoke(
-      socket,
-      "get_best_moves",
-      {
-        id: engine,
-        engine: process.env.CHESSORA_TEST_STOCKFISH,
-        tab,
-        goMode: { t: "Infinite" },
-        options: {
-          fen: fen("e4 e5"),
-          moves: [],
-          extraOptions: [
-            { name: "Threads", value: "1" },
-            { name: "Hash", value: "32" },
-          ],
-        },
-      },
-      120000,
-    );
-    request.catch(() => {});
-    try {
-      await until(
-        async () => (await invoke(socket, "get_engine_logs", { engine, tab })).length > 5,
-        "running Stockfish analysis",
-      );
-
-      await profileNavigation("large, Explorer open, Stockfish");
-    } finally {
-      await invoke(socket, "kill_engines", { tab });
+  if (!uiOnly) {
+    const annotated = await openRepertoire(documents, "Explorer large training", large.source);
+    await profileNavigation("large, Explorer closed");
+    if (candidate) {
+      await click('#topRight [role="tab"][id$="tab-analysis"]');
+      await profileNavigation("large, normal study");
+      await click('#topRight [role="tab"][id$="tab-practice"]');
     }
-  }
-  assert.equal(readFileSync(annotated.path, "utf8"), large.source);
-
-  if (candidate) {
-    await openRepertoire(
-      documents,
-      "Explorer Transposed orders",
-      '[Event "Two transposed orders"]\n\n1. e4 Nf6 (1... d6 2. Nf3 Nf6 3. d3 e5 4. Nc3) 2. Nf3 d6 3. d3 e5 4. Nc3 *\n',
-    );
     await view("Lines");
-    const expectProgress = (value) =>
-      wait((value) => document.querySelector("#topRight").innerText.includes(value), value, value);
-    await expectProgress("0 / 1");
-    await button("Options");
-    const merge = (enabled) =>
-      wait(
-        (enabled) => {
-          const input = [...document.querySelectorAll("label")].find(
-            (node) => node.textContent === "Merge transposed lines",
-          )?.control;
-          if (!input) return false;
-          if (input.checked !== enabled) input.click();
-          return input.checked === enabled;
+    await expand();
+    await wait(() => !!document.querySelector("[data-repertoire-explorer]"), "Explorer loaded");
+    // In v0.16.11 the standalone Explorer makes the arrow buttons read-only, but
+    // the shared keyboard navigation remains available on the board.
+    await profileNavigation("large, Explorer open");
+    if (process.env.CHESSORA_TEST_STOCKFISH) {
+      const engine = "training-refinement-stockfish";
+      const tab = "training-refinement-profile";
+      const request = invoke(
+        socket,
+        "get_best_moves",
+        {
+          id: engine,
+          engine: process.env.CHESSORA_TEST_STOCKFISH,
+          tab,
+          goMode: { t: "Infinite" },
+          options: {
+            fen: fen("e4 e5"),
+            moves: [],
+            extraOptions: [
+              { name: "Threads", value: "1" },
+              { name: "Hash", value: "32" },
+            ],
+          },
         },
-        "merge transposed lines setting",
-        enabled,
+        120000,
       );
-    await merge(false);
-    await expectProgress("0 / 2");
-    await merge(true);
-    await expectProgress("0 / 1");
-    await button("Options");
-    report.transposedEligible = [1, 2, 1];
+      request.catch(() => {});
+      try {
+        await until(
+          async () => (await invoke(socket, "get_engine_logs", { engine, tab })).length > 5,
+          "running Stockfish analysis",
+        );
+
+        await profileNavigation("large, Explorer open, Stockfish");
+      } finally {
+        await invoke(socket, "kill_engines", { tab });
+      }
+    }
+    assert.equal(readFileSync(annotated.path, "utf8"), large.source);
+
+    if (candidate) {
+      await openRepertoire(
+        documents,
+        "Explorer Transposed orders",
+        '[Event "Two transposed orders"]\n\n1. e4 Nf6 (1... d6 2. Nf3 Nf6 3. d3 e5 4. Nc3) 2. Nf3 d6 3. d3 e5 4. Nc3 *\n',
+      );
+      await view("Lines");
+      const expectProgress = (value) =>
+        wait(
+          (value) => document.querySelector("#topRight").innerText.includes(value),
+          value,
+          value,
+        );
+      await expectProgress("0 / 1");
+      await button("Options");
+      const merge = (enabled) =>
+        wait(
+          (enabled) => {
+            const input = [...document.querySelectorAll("label")].find(
+              (node) => node.textContent === "Merge transposed lines",
+            )?.control;
+            if (!input) return false;
+            if (input.checked !== enabled) input.click();
+            return input.checked === enabled;
+          },
+          "merge transposed lines setting",
+          enabled,
+        );
+      await merge(false);
+      await expectProgress("0 / 2");
+      await merge(true);
+      await expectProgress("0 / 1");
+      await button("Options");
+      report.transposedEligible = [1, 2, 1];
+    }
   }
 
   const saved = await openRepertoire(documents, title, french);
@@ -390,8 +449,22 @@ export async function verifyTrainingRepertoire({
       () => document.querySelectorAll("[data-pinned]").length >= 2,
       "group and individual line pins",
     );
-    await capture("03-hierarchy");
-    await capture("04-pinned-compact", 960, 850);
+    if (uiOnly) {
+      const labels = await js(() =>
+        [...document.querySelectorAll("[data-pinned-detail]")].map((label) => label.textContent),
+      );
+      assert.equal(labels.length, 2);
+      assert.equal(new Set(labels).size, 2);
+      await capturePolish("explorer", true);
+      report.polish = {
+        resolutions: ["1920×1080", "1366×768"],
+        labels,
+        practiceButtonsVisible: true,
+      };
+    } else {
+      await capture("03-hierarchy");
+      await capture("04-pinned-compact", 960, 850);
+    }
     const label = () =>
       js(
         () =>
@@ -419,6 +492,7 @@ export async function verifyTrainingRepertoire({
   assert.equal(readFileSync(saved.path, "utf8"), french);
   assert.equal(readFileSync(small.path, "utf8"), drill);
   assert.deepEqual(await lineSnapshot(js), lines);
+  if (uiOnly) return;
   writeFileSync(
     join(work, "refinement-persistence.json"),
     JSON.stringify({

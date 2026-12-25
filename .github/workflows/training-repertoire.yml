@@ -10,6 +10,7 @@ permissions:
 
 jobs:
   baseline:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: windows-2022
     timeout-minutes: 12
     env:
@@ -55,6 +56,7 @@ jobs:
     timeout-minutes: 45
     env:
       CHESSORA_TRAINING_REPERTOIRE: "1"
+      CHESSORA_TRAINING_UI_ONLY: ${{ github.event_name == 'push' && '1' || '0' }}
       GIT_CONFIG_COUNT: "1"
       GIT_CONFIG_KEY_0: core.autocrlf
       GIT_CONFIG_VALUE_0: "false"
@@ -71,6 +73,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Set up Stockfish for navigation profiling
+        if: github.event_name == 'workflow_dispatch'
         run: |
           $stockfish = Join-Path $env:RUNNER_TEMP "stockfish"
           $zip = "$stockfish.zip"
@@ -95,6 +98,7 @@ jobs:
       - name: Verify shared scope and schedules in Tauri under an 8 GiB cap
         run: node scripts/test-transpositions-windows.mjs src-tauri/target/x86_64-pc-windows-msvc/release/chessora.exe 0.16.12
       - name: Verify preference and scope persistence after normal restart
+        if: github.event_name == 'workflow_dispatch'
         run: node scripts/test-transpositions-windows.mjs src-tauri/target/x86_64-pc-windows-msvc/release/chessora.exe 0.16.12 --relaunch
       - uses: actions/upload-artifact@v4
         if: always()

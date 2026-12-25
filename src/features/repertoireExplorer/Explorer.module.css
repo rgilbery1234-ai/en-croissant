@@ -58,3 +58,40 @@
   min-height: 34px;
   padding-block: 3px;
 }
+
+.explorer[data-training-explorer] {
+  background: transparent;
+  height: min(12.5rem, 48cqh);
+  min-height: 106px;
+}
+
+.explorer[data-training-explorer] .row {
+  border-block-end: 0;
+}
+
+.explorer[data-training-explorer]:not([data-detailed]) .row {
+  min-height: 29px;
+  padding-block: 1px;
+}
+
+.explorer[data-training-explorer] .row[data-pinned]:not([data-current], [data-scope]) {
+  background: transparent;
+}
+
+.explorer[data-training-explorer] .row[data-current],
+.explorer[data-training-explorer] .row[data-scope] {
+  background: var(--mantine-color-default-hover);
+  box-shadow: none;
+}
+
+.explorer[data-training-explorer] .row[data-scope] {
+  box-shadow: inset 2px 0 var(--mantine-primary-color-filled);
+}
+
+.explorer[data-training-explorer] .study {
+  padding-block: 2px;
+}
+
+.shortcuts:empty {
+  display: none;
+}

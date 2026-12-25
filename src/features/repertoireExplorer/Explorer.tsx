@@ -464,6 +464,48 @@ export default function Explorer({
     missHistory,
   ]);
 
+  const pinnedDetails = useMemo(() => {
+    const groups = new Map<string, Row[]>();
+    // Pinned entries are at the front of the existing virtual list.
+    for (const row of rows) {
+      if (!row.pinned) break;
+      const name =
+        sourcePrefs.names[locationKey(row.source.chapter, row.entry.id)]?.trim() || row.entry.name;
+      const key = normalize(name);
+      const group = groups.get(key);
+      if (group) group.push(row);
+      else groups.set(key, [row]);
+    }
+    const details = new Map<Row, string>();
+    for (const group of groups.values()) {
+      if (group.length < 2) continue;
+      const sequences = group.map(({ entry }) => entry.notation.split(" ").filter(Boolean));
+      let shared = 0;
+      while (
+        sequences[0][shared] &&
+        sequences.every((moves) => moves[shared] === sequences[0][shared])
+      )
+        shared++;
+      const labels = sequences.map(
+        (moves) =>
+          moves.slice(shared).join(" ") ||
+          (moves.length ? `Through ${moves.at(-1)}` : "Chapter start"),
+      );
+      const counts = new Map<string, number>();
+      for (const label of labels) counts.set(label, (counts.get(label) ?? 0) + 1);
+      group.forEach((row, index) => {
+        const label = labels[index];
+        details.set(
+          row,
+          (counts.get(label) ?? 0) > 1
+            ? `${row.source.chapter + 1}. ${displayChapterTitle(row.source.model)} · ${label}`
+            : label,
+        );
+      });
+    }
+    return details;
+  }, [rows, sourcePrefs.names]);
+
   const trainingCounts = useMemo(() => {
     type Counts = { eligible: number; due: number; practised: number };
     const cache = new WeakMap<Source, Map<Entry, Counts>>();
@@ -501,7 +543,12 @@ export default function Explorer({
   const list = useVirtualizer({
     count: rows.length,
     getScrollElement: () => viewport.current,
-    estimateSize: () => 56,
+    estimateSize: (i) =>
+      pinnedDetails.has(rows[i])
+        ? 44
+        : training && hierarchyMode !== "detailed" && !searching
+          ? 30
+          : 56,
     getItemKey: (i) => displayKey(rows[i]),
     overscan: 8,
   });
@@ -684,14 +731,14 @@ export default function Explorer({
 
   return (
     <Paper
-      withBorder
+      withBorder={!training}
       flex={1}
       className={classes.explorer}
       data-repertoire-explorer
       data-training-explorer={training || undefined}
       data-detailed={hierarchyMode === "detailed" || searching || undefined}
     >
-      <Stack h="100%" gap={5}>
+      <Stack h="100%" gap={training ? 3 : 5}>
         {!training && (
           <Group px="xs" pt={5} justify="space-between" gap={5}>
             <Button size="compact-xs" variant="subtle" onClick={close}>
@@ -703,13 +750,13 @@ export default function Explorer({
             {explorerMenu}
           </Group>
         )}
-        <Group px="xs" pt={training ? 5 : undefined} gap={5} wrap="nowrap">
+        <Group px={training ? 2 : "xs"} gap={5} wrap="nowrap">
           <TextInput
             flex={1}
             size="xs"
             ref={input}
             aria-label="Search repertoire"
-            placeholder="Search names, ECO, moves or comments"
+            placeholder={training ? "Search variations" : "Search names, ECO, moves or comments"}
             leftSection={<IconSearch size={14} />}
             value={query}
             onChange={(e) => setQuery(e.currentTarget.value)}
@@ -805,41 +852,39 @@ export default function Explorer({
           </Popover>
           {training && explorerMenu}
         </Group>
-        {training && clearTrainingScope && (
-          <Group px="xs" justify="space-between" wrap="nowrap">
-            <Button
-              size="compact-xs"
-              color="teal"
-              variant={trainingPath ? "subtle" : "light"}
-              leftSection={<IconBook size={14} />}
-              onClick={clearTrainingScope}
-            >
-              Entire repertoire
-            </Button>
-            <Text size="xs" c="dimmed">
-              {
-                trainingCounts(
-                  chapters.find(
-                    (source) => source.chapter === chapter && source.model === current,
-                  ) ?? { chapter, model: current, deck: currentDeck },
-                  current.tree,
-                ).eligible
-              }{" "}
-              lines
-            </Text>
-          </Group>
-        )}
-        {!searching &&
-          sourcePrefs.bookmarks.some((saved) =>
-            chapters.some(
-              (source) => source.chapter === saved.chapter && source.model.byId.has(saved.id),
-            ),
-          ) && (
-            <Group px="xs">
+        <Group px={training ? 2 : "xs"} gap={4} wrap="nowrap" className={classes.shortcuts}>
+          {training && clearTrainingScope && (
+            <Group gap={4} wrap="nowrap" flex={1}>
+              <Button
+                size="compact-xs"
+                variant={trainingPath ? "subtle" : "light"}
+                leftSection={<IconBook size={14} />}
+                onClick={clearTrainingScope}
+              >
+                Entire repertoire
+              </Button>
+              <Text size="xs" c="dimmed">
+                {
+                  trainingCounts(
+                    chapters.find(
+                      (source) => source.chapter === chapter && source.model === current,
+                    ) ?? { chapter, model: current, deck: currentDeck },
+                    current.tree,
+                  ).eligible
+                }{" "}
+                lines
+              </Text>
+            </Group>
+          )}
+          {!searching &&
+            sourcePrefs.bookmarks.some((saved) =>
+              chapters.some(
+                (source) => source.chapter === saved.chapter && source.model.byId.has(saved.id),
+              ),
+            ) && (
               <Button
                 size="compact-xs"
                 variant="subtle"
-                color="teal"
                 leftSection={<IconPin size={14} />}
                 aria-expanded={!sourcePrefs.pinnedCollapsed}
                 onClick={() =>
@@ -851,8 +896,8 @@ export default function Explorer({
               >
                 Pinned
               </Button>
-            </Group>
-          )}
+            )}
+        </Group>
         {(target || searching || busy || problem) && (
           <Group px="xs" gap={5} wrap="nowrap">
             <Text size="xs" c={problem ? "red" : "dimmed"} role="status" truncate>
@@ -936,6 +981,7 @@ export default function Explorer({
                 trainingPath.length === entry.path.length &&
                 within(trainingPath, entry.path);
               const isCurrent = item.index === highlighted;
+              const pinnedDetail = pinnedDetails.get(row);
               return (
                 <Group
                   key={item.key}
@@ -973,7 +1019,7 @@ export default function Explorer({
                     data-explorer-row={key}
                     data-explorer-focus={item.key}
                     onFocus={() => setActiveId(displayKey(row))}
-                    aria-label={`Study ${nameOf(row) || entry.name}, ${entry.notation}`}
+                    aria-label={`Study ${nameOf(row) || entry.name}, ${pinnedDetail ? pinnedDetail + ", " : ""}${entry.notation}`}
                     onClick={() => void perform(row, "study")}
                     onKeyDown={(e) => {
                       if (
@@ -1011,6 +1057,17 @@ export default function Explorer({
                     >
                       {nameOf(row) || entry.name}
                     </Text>
+                    {pinnedDetail && (
+                      <Text
+                        size="xs"
+                        c="dimmed"
+                        truncate
+                        title={entry.notation || pinnedDetail}
+                        data-pinned-detail
+                      >
+                        {pinnedDetail}
+                      </Text>
+                    )}
                     {(hierarchyMode === "detailed" || searching) && (
                       <Text size="xs" c="dimmed" truncate title={entry.notation}>
                         {[
@@ -1043,7 +1100,7 @@ export default function Explorer({
                   {hierarchyMode !== "detailed" && !searching && (
                     <Text
                       size="xs"
-                      c={isScope ? "teal" : "dimmed"}
+                      c="dimmed"
                       className={classes.lineCount}
                       title={`${entry.eco ?? ""} · ${counts.due} due · ${counts.practised} practised`}
                     >
@@ -1054,7 +1111,6 @@ export default function Explorer({
                     <Tooltip label="Use as training scope">
                       <ActionIcon
                         variant={isScope ? "light" : "subtle"}
-                        color="teal"
                         size="sm"
                         aria-label={`Set training scope to ${nameOf(row) || entry.name}`}
                         aria-pressed={isScope}

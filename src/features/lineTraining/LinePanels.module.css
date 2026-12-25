@@ -23,9 +23,6 @@
   .session .ratingHint {
     display: none;
   }
-  .session .counts {
-    gap: 4px;
-  }
 }
 
 @container line-panel (width < 345px) {
@@ -50,11 +47,19 @@
   cursor: pointer;
 }
 
+.progressCounts {
+  padding-block: 3px;
+}
+
+.scope {
+  border-block-start: 1px solid var(--mantine-color-default-border);
+  padding-block-start: 3px;
+}
+
 .scopeToggle {
-  padding: 5px 8px;
-  border: 1px solid var(--mantine-color-default-border);
+  padding: 4px 3px;
+  min-width: 0;
   border-radius: var(--mantine-radius-sm);
-  background: var(--mantine-color-default);
 }
 
 .scopeToggle:hover {
