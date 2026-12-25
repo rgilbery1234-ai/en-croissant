@@ -89,6 +89,20 @@ export async function verifyTrainingRepertoire({
       "Explorer search",
       value,
     );
+  const clickInView = async (selector) => {
+    await wait(
+      (selector) => {
+        const element = document.querySelector(selector);
+        if (!element) return false;
+        element.scrollIntoView({ block: "nearest" });
+        return true;
+      },
+      "scroll to " + selector,
+      selector,
+    );
+    await sleep(180);
+    await click(selector);
+  };
   const expand = () =>
     candidate ? clickText(toggle, "Repertoire Explorer") : button("Choose branch");
   const expandAll = async () => {
@@ -197,6 +211,13 @@ export async function verifyTrainingRepertoire({
   await button("Stop");
 
   await view("Lines");
+  if (candidate)
+    await wait(
+      () =>
+        !!document.querySelector('#topRight button[aria-expanded="false"]') &&
+        document.querySelector("#topRight").innerText.includes("Repertoire Explorer"),
+      "collapsed Explorer",
+    );
   await capture("02-lines-collapsed");
   if (candidate) {
     await button("Options");
@@ -337,16 +358,20 @@ export async function verifyTrainingRepertoire({
   if (!candidate) await capture("03-hierarchy");
   await lookup("Exchange study");
   const group = '[data-index]:has([data-explorer-row][aria-label$="3.exd5"])';
-  await click(explorer + " " + group + ' button[aria-label="Bookmark variation"]');
-  await click(explorer + " " + group + ' button[aria-label^="Actions for"]');
-  await clickText('[role="menuitem"]', "Set Lines training scope");
+  await clickInView(explorer + " " + group + ' button[aria-label="Bookmark variation"]');
+  if (candidate) {
+    await clickInView(explorer + " " + group + ' button[aria-label^="Set training scope to"]');
+  } else {
+    await click(explorer + " " + group + ' button[aria-label^="Actions for"]');
+    await clickText('[role="menuitem"]', "Set Lines training scope");
+  }
   await boardAt(pieces(fen("e4 e6 d4 d5 exd5")));
   if (candidate) {
     await lookup("e4 e6 d4 d5 exd5 exd5 Nf3 Nf6");
     const leaf = '[data-index]:has([data-explorer-row][aria-label$="4...Nf6"])';
-    await click(explorer + " " + leaf + ' button[aria-label="Bookmark variation"]');
+    await clickInView(explorer + " " + leaf + ' button[aria-label="Bookmark variation"]');
   }
-  await click(explorer + ' button[aria-label="Clear search"]');
+  await clickInView(explorer + ' button[aria-label="Clear search"]');
   if (candidate) {
     await wait(
       () =>
@@ -369,11 +394,11 @@ export async function verifyTrainingRepertoire({
       );
     const scopeBeforeStudy = await label();
     assert.match(scopeBeforeStudy, /Exchange/);
-    await click(explorer + ' [data-pinned] [data-explorer-row][aria-label$="4...Nf6"]');
+    await clickInView(explorer + ' [data-pinned] [data-explorer-row][aria-label$="4...Nf6"]');
     await boardAt(pieces(fen("e4 e6 d4 d5 exd5 exd5 Nf3 Nf6")));
     assert.equal(await label(), scopeBeforeStudy);
 
-    await click(explorer + ' [aria-label="Explorer options"]');
+    await clickInView(explorer + ' [aria-label="Explorer options"]');
     await clickText('[role="menuitem"]', "Detailed");
     await wait(
       () => !!document.querySelector("[data-training-explorer][data-detailed]"),
