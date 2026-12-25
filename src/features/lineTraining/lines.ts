@@ -2,6 +2,7 @@ import { type Color, makeUci } from "chessops";
 import { type Card, createEmptyCard, fsrs, type Grade, type RecordLog } from "ts-fsrs";
 import { indexRepertoire } from "@/utils/repertoireIndex";
 import type { TreeNode } from "@/utils/treeReducer";
+import { transposedLineKey } from "./transpositions";
 
 export type Settings = {
     start: "beginning" | "marked" | "current";
@@ -9,6 +10,7 @@ export type Settings = {
     policy: "strict" | "learning";
     limit: number;
     delay: number;
+    mergeTransposed?: boolean;
 };
 
 export const defaults: Settings = {
@@ -17,6 +19,7 @@ export const defaults: Settings = {
     policy: "strict",
     limit: 0,
     delay: 500,
+    mergeTransposed: true,
 };
 
 export type Line = {
@@ -25,6 +28,7 @@ export type Line = {
     nodes: TreeNode[];
     anchor: TreeNode;
     start: number;
+    transpositionKey?: string;
 };
 
 export function lineId(rootKey: string | undefined, start: number, moves: string) {
@@ -50,14 +54,15 @@ export function lineText(line: Line, end = line.path.length, from = 0) {
 
 // Build once per chapter. Navigation to a new anchor only looks up its occurrences.
 // Index references to nodes, never copy an annotated tree into a training deck.
-export function lineCatalog(root: TreeNode, { keysByFen, responses } = indexRepertoire(root)) {
+export function lineCatalog(root: TreeNode, index = indexRepertoire(root)) {
+    const { keysByFen, responses } = index;
     const occurrences = new Map<string, number[][]>();
     for (const { key, path } of responses) {
         const paths = occurrences.get(key) ?? [];
         paths.push(path);
         occurrences.set(key, paths);
     }
-    return { root, keysByFen, occurrences };
+    return { root, keysByFen, occurrences, index };
 }
 
 function trace(root: TreeNode, path: number[]) {
@@ -75,6 +80,7 @@ export function collectLines(
     side: Color,
     anchor: number[],
     mode: "practice" | "viewer" = "practice",
+    branch?: number[],
 ) {
     const { root, keysByFen, occurrences } = catalog;
     const selected = trace(root, anchor).at(-1);
@@ -89,11 +95,14 @@ export function collectLines(
             starts.push(path);
         }
     }
+    const sharesPrefix = (a: number[], b: number[]) =>
+        a.slice(0, b.length).every((n, i) => n === b[i]);
     const lines = new Map<string, Line>();
     // Two source paths can give different first answers to the exact same visible
     // prompt. Prefer the selected occurrence, then the first compatible saved one.
     const answers = new Map<string, string>();
     for (const start of starts) {
+        if (branch && !sharesPrefix(start, branch)) continue;
         const nodes = trace(root, start);
         const path = start.slice();
         function walk(answered: boolean, prefix: string) {
@@ -112,14 +121,23 @@ export function collectLines(
                         anchor: selected!,
                         path: path.slice(),
                         start: start.length,
+                        transpositionKey: transposedLineKey(
+                            nodes,
+                            start.length,
+                            side,
+                            catalog.index,
+                        ),
                     });
                 return;
             }
             const own = sideToMove(node) === side;
-            const firstOnly = own && mode === "practice";
-            for (let i = 0; i < (firstOnly ? 1 : node.children.length); i++) {
+            const forced = branch?.[path.length];
+            const firstOnly = forced === undefined && own && mode === "practice";
+            const from = forced ?? 0;
+            const end = forced === undefined ? (firstOnly ? 1 : node.children.length) : from + 1;
+            for (let i = from; i < end; i++) {
                 const child = node.children[i];
-                if (!child.move || !child.san || !keysByFen.get(child.fen)) continue;
+                if (!child?.move || !child.san || !keysByFen.get(child.fen)) continue;
                 if (firstOnly && starts.length > 1) {
                     const expected = answers.get(prefix);
                     if (expected && expected !== child.san) continue;

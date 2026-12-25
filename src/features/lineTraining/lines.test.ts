@@ -16,8 +16,9 @@ import {
     status,
 } from "./lines";
 import { deckKey } from "./storage";
+import { groupLineSchedules } from "./transpositions";
 
-function fixture(sequences: string[], fen = INITIAL_FEN) {
+function fixture(sequences: readonly string[], fen = INITIAL_FEN) {
     const { root } = defaultTree(fen);
     for (const sequence of sequences) {
         let parent = root;
@@ -205,5 +206,85 @@ describe("line runs and scheduling", () => {
             lines[1],
         );
         expect(deck.has(lines[0].id)).toBe(false);
+    });
+});
+
+describe("transposed line training", () => {
+    const white = ["e4 Nf6 Nf3 d6 d3 e5 Nc3", "e4 d6 Nf3 Nf6 d3 e5 Nc3"];
+    const black = ["Nf3 d5 g3 Nf6 Bg2 e6", "g3 d5 Nf3 Nf6 Bg2 e6"];
+    const grouped = (
+        lines: ReturnType<typeof collectLines>,
+        deck: Deck = new Map(),
+        merge = true,
+    ) => groupLineSchedules(lines, deck, merge, (line) => line.transpositionKey);
+
+    it("groups actual White and Black transpositions without changing either saved move order", () => {
+        for (const [moves, color] of [
+            [white, "white"],
+            [black, "black"],
+        ] as const) {
+            const tree = fixture(moves);
+            const before = JSON.stringify(tree.root);
+            const lines = collectLines(tree, color, []);
+            expect(lines).toHaveLength(2);
+            expect(lines[0].id).not.toBe(lines[1].id);
+            expect(grouped(lines)).toEqual([{ line: lines[0], alternatives: [lines[1]] }]);
+            expect(grouped(lines, new Map(), false)).toHaveLength(2);
+            expect(JSON.stringify(tree.root)).toBe(before);
+        }
+    });
+
+    it("keeps different trainee decisions and requires a shared playable continuation", () => {
+        const distinct = fixture([...white, "d3 d6 Nf3 Nf6 e4 e5 Nc3"]);
+        expect(grouped(collectLines(distinct, "white", [], "viewer"))).toHaveLength(2);
+        const terminalOnly = fixture(["e4 Nf6 Nf3 d6", "e4 d6 Nf3 Nf6"]);
+        expect(grouped(collectLines(terminalOnly, "white", []))).toHaveLength(2);
+        const differentAnswers = fixture(["Nf3 d5 g3 Nf6 Bg2 c5", "g3 d5 Nf3 Nf6 Bg2 e6"]);
+        expect(grouped(collectLines(differentAnswers, "black", []))).toHaveLength(2);
+    });
+
+    it("preserves each original schedule, uses the most recent review, and restores both on opt-out", () => {
+        const tree = fixture(white);
+        const [first, second] = collectLines(tree, "white", []);
+        const earlier = new Date("2026-01-01");
+        const later = new Date("2026-02-01");
+        const deck: Deck = new Map(
+            (
+                [
+                    [first, earlier],
+                    [second, later],
+                ] as const
+            ).map(([line, time]) => {
+                const failed = nextMove(
+                    begin(line, "white"),
+                    "white",
+                    "strict",
+                    undefined,
+                    "a3",
+                    time,
+                );
+                return [line.id, review(failed, 1).entry];
+            }),
+        );
+        const before = structuredClone(deck);
+        expect(grouped([first, second], deck)).toEqual([{ line: second, alternatives: [first] }]);
+        expect(grouped([first, second], deck, false).map(({ line }) => line.id)).toEqual([
+            first.id,
+            second.id,
+        ]);
+        expect(deck).toEqual(before);
+    });
+
+    it("keeps an explicitly selected branch and partial start on their existing schedule IDs", () => {
+        const tree = fixture([...white, "d4 d5 c4"]);
+        const [first, second] = collectLines(tree, "white", []);
+        const selected = second.path.slice(0, 2);
+        expect(
+            collectLines(tree, "white", [], "practice", selected).map((line) => line.id),
+        ).toEqual([second.id]);
+        const partial = collectLines(tree, "white", selected, "practice", selected);
+        expect(partial).toHaveLength(1);
+        expect(partial[0].id).not.toBe(second.id);
+        expect(grouped([first, second, ...partial])).toHaveLength(2);
     });
 });

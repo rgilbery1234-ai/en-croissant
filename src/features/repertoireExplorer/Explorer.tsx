@@ -30,6 +30,8 @@ import { useStore } from "zustand";
 import type { FileMetadata } from "@/components/files/file";
 import { TreeStateContext } from "@/components/common/TreeStateContext";
 import { type Deck, status } from "@/features/lineTraining/lines";
+import { groupLineSchedules } from "@/features/lineTraining/transpositions";
+import { linePreferences } from "@/features/lineTraining/useLineTraining";
 import { deckKey, loadDeck, loadRecentMisses } from "@/features/lineTraining/storage";
 import { keyMapAtom } from "@/state/keybinds";
 import type { TreeState } from "@/utils/treeReducer";
@@ -54,7 +56,7 @@ import {
 import { discoverRepertoires, readChapter } from "./sources";
 import classes from "./Explorer.module.css";
 
-export type ExplorerAction = "study" | "line" | "branch" | "due";
+export type ExplorerAction = "study" | "line" | "branch" | "due" | "scope";
 type Source = { chapter: number; model: Chapter; deck?: Deck };
 type Row = { source: Source; entry: Entry; depth: number; projected?: HierarchyRow };
 const within = (a: number[], b: number[]) => a.length <= b.length && a.every((i, n) => b[n] === i);
@@ -77,12 +79,14 @@ export default function Explorer({
   focusSearch,
   close,
   activate,
+  trainingPath,
 }: {
   file: FileMetadata;
   chapter: number;
   directory: string;
   focusSearch: boolean;
   close: () => void;
+  trainingPath?: number[];
   activate: (
     action: ExplorerAction,
     file: FileMetadata,
@@ -91,6 +95,7 @@ export default function Explorer({
     prepare: (tree: TreeState) => { path: number[]; lines: ReturnType<typeof branchLines> },
   ) => Promise<void>;
 }) {
+  const merge = useAtomValue(linePreferences).mergeTransposed !== false;
   const store = useContext(TreeStateContext)!;
   const root = useStore(store, (s) => s.root);
   const headers = useStore(store, (s) => s.headers);
@@ -436,22 +441,33 @@ export default function Explorer({
     missHistory,
   ]);
 
-  const totals = useMemo(
-    () =>
-      new Map(
-        chapters.map((source) => {
-          const due = [0],
-            practised = [0];
-          for (const entry of source.model.leaves) {
-            const card = entry.lineId ? source.deck?.get(entry.lineId) : undefined;
-            due.push(due.at(-1)! + Number(!!card && status(card, now) === "Due"));
-            practised.push(practised.at(-1)! + Number(!!card));
-          }
-          return [source, { due, practised }] as const;
-        }),
-      ),
-    [chapters, now],
-  );
+  const trainingCounts = useMemo(() => {
+    const cache = new Map<Entry, { eligible: number; due: number; practised: number }>();
+    return ({ model, deck }: Source, entry: Entry) => {
+      const cached = cache.get(entry);
+      if (cached) return cached;
+      const pool = model.leaves
+        .slice(entry.start, entry.end)
+        .flatMap((leaf) =>
+          leaf.lineId && leaf.lastAlternate < entry.path.length ? [{ id: leaf.lineId, leaf }] : [],
+        );
+      const groups = groupLineSchedules(
+        pool,
+        deck ?? new Map(),
+        merge,
+        (line) => line.leaf.transpositionKey,
+      );
+      const counts = { eligible: groups.length, due: 0, practised: 0 };
+      for (const { line } of groups) {
+        const state = status(deck?.get(line.id), now);
+        if (state === "Due") counts.due++;
+        if (state === "Practiced") counts.practised++;
+      }
+      cache.set(entry, counts);
+      return counts;
+    };
+  }, [chapters, merge, now]);
+
   const list = useVirtualizer({
     count: rows.length,
     getScrollElement: () => viewport.current,
@@ -787,9 +803,13 @@ export default function Explorer({
                 sourcePrefs.chapterExpansion?.[source.chapter] ?? depth === 0;
               const expanded = sourcePrefs.expanded[key] ?? initialExpansion;
               const card = entry.lineId ? source.deck?.get(entry.lineId) : undefined;
-              const counts = totals.get(source)!;
-              const due = counts.due[entry.end] - counts.due[entry.start];
-              const practiced = counts.practised[entry.end] - counts.practised[entry.start];
+              const counts = group ? trainingCounts(source, entry) : undefined;
+              const isScope =
+                sourceFile.path === file.path &&
+                source.chapter === chapter &&
+                !!trainingPath &&
+                trainingPath.length === entry.path.length &&
+                within(trainingPath, entry.path);
               const isCurrent =
                 sourceFile.path === file.path && (key === selected || item.index === highlighted);
               return (
@@ -868,8 +888,11 @@ export default function Explorer({
                         row.projected?.opening,
                         row.projected?.eco ?? entry.eco,
                         searching && `${source.chapter + 1}. ${displayChapterTitle(source.model)}`,
-                        group && !searching && `${entry.end - entry.start} lines`,
-                        group && source.deck && `${due} due · ${practiced} practised`,
+                        group && !searching && `${entry.end - entry.start} saved lines`,
+                        counts &&
+                          source.deck &&
+                          `${counts.eligible} training · ${counts.due} due · ${counts.practised} practised`,
+                        isScope && "Training scope",
                         entry.lineId &&
                           source.deck &&
                           status(card, now).replace("Practiced", "Practised"),
@@ -915,6 +938,11 @@ export default function Explorer({
                       <Menu.Item disabled={acting} onClick={() => void perform(row, "study")}>
                         Study variation
                       </Menu.Item>
+                      {(entry.lineId || !!counts?.eligible) && (
+                        <Menu.Item disabled={acting} onClick={() => void perform(row, "scope")}>
+                          Set Lines training scope
+                        </Menu.Item>
+                      )}
                       {entry.lineId && (
                         <Menu.Item disabled={acting} onClick={() => void perform(row, "line")}>
                           Train this line
@@ -929,18 +957,7 @@ export default function Explorer({
                             Train this branch
                           </Menu.Item>
                           <Menu.Item
-                            disabled={
-                              acting ||
-                              !due ||
-                              !source.model.leaves
-                                .slice(entry.start, entry.end)
-                                .some(
-                                  (leaf) =>
-                                    leaf.lastAlternate < entry.path.length &&
-                                    !!leaf.lineId &&
-                                    status(source.deck?.get(leaf.lineId), now) === "Due",
-                                )
-                            }
+                            disabled={acting || !counts?.due}
                             onClick={() => void perform(row, "due")}
                           >
                             Review due lines in this branch

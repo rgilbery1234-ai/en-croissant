@@ -9,17 +9,21 @@ import {
   Pagination,
   Paper,
   Progress,
+  Popover,
+  Switch,
   SimpleGrid,
   Stack,
   Text,
   UnstyledButton,
 } from "@mantine/core";
-import { IconBook, IconRoute } from "@tabler/icons-react";
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { IconBook, IconRoute, IconSettings } from "@tabler/icons-react";
+import { lazy, Suspense, type ReactNode, useEffect, useMemo, useState } from "react";
 import classes from "./LinePanels.module.css";
-import { lineText, type Settings, status } from "./lines";
+import { type Line, lineText, type Settings, status } from "./lines";
 import { loadLogs, type Review } from "./storage";
 import type { LineTraining } from "./useLineTraining";
+
+const LineScope = lazy(() => import("./LineScope"));
 
 type Props = { trainer: LineTraining };
 const accuracy = (right: number, wrong: number) =>
@@ -127,7 +131,15 @@ function LineLogs({ scope, close }: { scope: string; close: () => void }) {
   );
 }
 
-export function LineStart({ trainer }: Props) {
+export function LineStart({
+  trainer,
+  ...scope
+}: Props & {
+  file: string;
+  chapter: number;
+  name?: string;
+  openExplorer?: () => void;
+}) {
   const { stats, deck, lines, settings, marked, setSettings, viewer, showViewer, error } = trainer;
   const [options, toggle] = useState(false);
   const [logs, showLogs] = useState(false);
@@ -135,25 +147,14 @@ export function LineStart({ trainer }: Props) {
   const due = stats.Due + stats.Unseen;
   return (
     <Stack gap={6}>
-      <Group justify="space-between">
-        <Text tt="uppercase" c="dimmed" fz={10} fw={600}>
-          Lines
-        </Text>
-        <Button
-          variant="subtle"
-          color="teal"
-          size="compact-xs"
-          aria-expanded={options}
-          onClick={() => toggle(!options)}
-        >
-          {options ? "Hide options" : "Line options"}
-        </Button>
-      </Group>
+      <Suspense fallback={null}>
+        <LineScope trainer={trainer} {...scope} />
+      </Suspense>
       <NativeSelect
         size="xs"
         aria-label="Start lines from"
         value={settings.start}
-        onChange={(e) => change({ start: e.currentTarget.value as Settings["start"] })}
+        onChange={(e) => trainer.selectStartingPoint(e.currentTarget.value as Settings["start"])}
         data={[
           { value: "beginning", label: "Beginning of repertoire" },
           {
@@ -163,54 +164,7 @@ export function LineStart({ trainer }: Props) {
           { value: "current", label: "Current board position" },
         ]}
       />
-      {options && (
-        <SimpleGrid cols={2} spacing="xs">
-          <NativeSelect
-            label="Opponent"
-            size="xs"
-            value={settings.method}
-            onChange={(e) => change({ method: e.currentTarget.value as Settings["method"] })}
-            data={[
-              { value: "uniform", label: "Uniform" },
-              { value: "database", label: "Database frequency" },
-              { value: "adaptive", label: "Adaptive" },
-              { value: "sequential", label: "Sequential" },
-            ]}
-          />
-          <NativeSelect
-            label="Mistakes"
-            size="xs"
-            value={settings.policy}
-            onChange={(e) => change({ policy: e.currentTarget.value as Settings["policy"] })}
-            data={[
-              { value: "strict", label: "Strict" },
-              { value: "learning", label: "Learning" },
-            ]}
-          />
-          <NativeSelect
-            label="Session length"
-            size="xs"
-            value={settings.limit}
-            onChange={(e) => change({ limit: Number(e.currentTarget.value) })}
-            data={["5", "10", "20", { value: "0", label: "All eligible" }]}
-          />
-          <NativeSelect
-            label="Opponent delay"
-            size="xs"
-            value={settings.delay}
-            onChange={(e) => change({ delay: Number(e.currentTarget.value) })}
-            data={[150, 300, 500, 750, 1000, 1500, 2000].map((ms) => ({
-              value: String(ms),
-              label: ms + " ms",
-            }))}
-          />
-          {settings.method === "database" && (
-            <Text style={{ gridColumn: "1/-1" }} c="dimmed" size="xs">
-              Uses available reference statistics. Falls back to uniform selection.
-            </Text>
-          )}
-        </SimpleGrid>
-      )}
+      <LineStats trainer={trainer} />
       {error && <Alert color="red">{error}</Alert>}
       <Group className={classes.startRow} gap="xs" wrap="nowrap">
         <Button
@@ -259,6 +213,75 @@ export function LineStart({ trainer }: Props) {
         <Button variant="subtle" color="teal" size="compact-xs" onClick={() => showLogs(true)}>
           Show line logs
         </Button>
+        <Popover opened={options} onChange={toggle} position="top-end" withinPortal width={285}>
+          <Popover.Target>
+            <Button
+              size="compact-xs"
+              variant="subtle"
+              color="teal"
+              leftSection={<IconSettings size={14} />}
+              onClick={() => toggle(!options)}
+            >
+              Line options
+            </Button>
+          </Popover.Target>
+          <Popover.Dropdown>
+            <Stack gap="xs">
+              <Switch
+                size="xs"
+                label="Merge transposed lines"
+                checked={settings.mergeTransposed !== false}
+                onChange={(event) => change({ mergeTransposed: event.currentTarget.checked })}
+              />
+              <SimpleGrid cols={2} spacing="xs">
+                <NativeSelect
+                  label="Opponent"
+                  size="xs"
+                  value={settings.method}
+                  onChange={(e) => change({ method: e.currentTarget.value as Settings["method"] })}
+                  data={[
+                    { value: "uniform", label: "Uniform" },
+                    { value: "database", label: "Database frequency" },
+                    { value: "adaptive", label: "Adaptive" },
+                    { value: "sequential", label: "Sequential" },
+                  ]}
+                />
+                <NativeSelect
+                  label="Mistakes"
+                  size="xs"
+                  value={settings.policy}
+                  onChange={(e) => change({ policy: e.currentTarget.value as Settings["policy"] })}
+                  data={[
+                    { value: "strict", label: "Strict" },
+                    { value: "learning", label: "Learning" },
+                  ]}
+                />
+                <NativeSelect
+                  label="Session length"
+                  size="xs"
+                  value={settings.limit}
+                  onChange={(e) => change({ limit: Number(e.currentTarget.value) })}
+                  data={["5", "10", "20", { value: "0", label: "All eligible" }]}
+                />
+                <NativeSelect
+                  label="Opponent delay"
+                  size="xs"
+                  value={settings.delay}
+                  onChange={(e) => change({ delay: Number(e.currentTarget.value) })}
+                  data={[150, 300, 500, 750, 1000, 1500, 2000].map((ms) => ({
+                    value: String(ms),
+                    label: ms + " ms",
+                  }))}
+                />
+                {settings.method === "database" && (
+                  <Text style={{ gridColumn: "1/-1" }} c="dimmed" size="xs">
+                    Uses available reference statistics. Falls back to uniform selection.
+                  </Text>
+                )}
+              </SimpleGrid>
+            </Stack>
+          </Popover.Dropdown>
+        </Popover>
       </Group>
       {logs && <LineLogs scope={trainer.scope} close={() => showLogs(false)} />}
     </Stack>
@@ -362,7 +385,16 @@ export function LineSession({ trainer, children }: Props & { children: ReactNode
 
 export function LineNotation({ trainer, openExplorer }: Props & { openExplorer?: () => void }) {
   const [page, setPage] = useState(1);
-  const { session, listed: lines, deck } = trainer;
+  const { session, listed } = trainer;
+  const { lines, alternativesById } = useMemo(() => {
+    const alternativesById = new Map(
+      trainer.groups
+        .filter((group) => group.alternatives.length > 0)
+        .map((group) => [group.line.id, group.alternatives]),
+    );
+    const archived = new Set([...alternativesById.values()].flat().map((line) => line.id));
+    return { lines: listed.filter((line) => !archived.has(line.id)), alternativesById };
+  }, [trainer.groups, listed]);
   const automatic = useMemo(() => new Set(trainer.lines.map((line) => line.id)), [trainer.lines]);
   const max = Math.max(1, Math.ceil(lines.length / 25));
   const current = Math.min(max, page);
@@ -401,38 +433,71 @@ export function LineNotation({ trainer, openExplorer }: Props & { openExplorer?:
             </Text>
           )}
           {lines.slice((current - 1) * 25, current * 25).map((line, i) => {
-            const entry = deck?.get(line.id);
+            const alternatives = alternativesById.get(line.id);
             return (
               <Paper key={line.id} p="xs">
-                <UnstyledButton
-                  onClick={() => trainer.study(line)}
-                  title="Study this line in tree notation"
-                >
-                  <Text size="sm" component="span">
-                    <b>{(current - 1) * 25 + i + 1}.</b> {lineText(line)}
-                  </Text>
-                </UnstyledButton>
-                <Group justify="space-between" mt={4}>
-                  <Text size="xs" c="dimmed">
-                    {deck ? status(entry) : "—"}
-                    {entry && " · " + entry.card.due.toLocaleString()}
-                    {!automatic.has(line.id) && " · Manual only"}
-                  </Text>
-                  <Button
-                    size="compact-xs"
-                    color="teal"
-                    variant="subtle"
-                    disabled={!deck}
-                    onClick={() => trainer.start(true, line)}
-                  >
-                    Practise
-                  </Button>
-                </Group>
+                <SavedLine
+                  trainer={trainer}
+                  line={line}
+                  number={(current - 1) * 25 + i + 1}
+                  manual={!automatic.has(line.id)}
+                />
+                {alternatives && (
+                  <details className={classes.alternatives}>
+                    <Text component="summary" size="xs" c="dimmed">
+                      {alternatives.length} transposed move{" "}
+                      {alternatives.length === 1 ? "order" : "orders"}
+                    </Text>
+                    {alternatives.map((line) => (
+                      <SavedLine key={line.id} trainer={trainer} line={line} manual />
+                    ))}
+                  </details>
+                )}
               </Paper>
             );
           })}
         </Stack>
       </Stack>
     </Paper>
+  );
+}
+
+function SavedLine({
+  trainer,
+  line,
+  number,
+  manual,
+}: Props & {
+  line: Line;
+  number?: number;
+  manual: boolean;
+}) {
+  const { deck } = trainer;
+  const entry = deck?.get(line.id);
+  return (
+    <>
+      <UnstyledButton onClick={() => trainer.study(line)} title="Study this line in tree notation">
+        <Text size="sm" component="span">
+          {number && <b>{number}. </b>}
+          {lineText(line)}
+        </Text>
+      </UnstyledButton>
+      <Group justify="space-between" mt={4}>
+        <Text size="xs" c="dimmed">
+          {deck ? status(entry) : "—"}
+          {entry && " · " + entry.card.due.toLocaleString()}
+          {manual && " · Manual only"}
+        </Text>
+        <Button
+          size="compact-xs"
+          color="teal"
+          variant="subtle"
+          disabled={!deck}
+          onClick={() => trainer.start(true, line)}
+        >
+          Practise
+        </Button>
+      </Group>
+    </>
   );
 }

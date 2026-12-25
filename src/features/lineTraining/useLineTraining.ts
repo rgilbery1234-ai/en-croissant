@@ -31,11 +31,18 @@ import {
     status,
 } from "./lines";
 import { deckKey, loadDeck, saveReview, type Review } from "./storage";
+import { groupLineSchedules } from "./transpositions";
 import { useLineWeights } from "./useLineWeights";
 
-const preferences = atomWithStorage("line-practice-settings-v1", defaults, undefined, {
+export const linePreferences = atomWithStorage("line-practice-settings-v1", defaults, undefined, {
     getOnInit: true,
 });
+const lineScopes = atomWithStorage<Record<string, string[]>>(
+    "line-practice-scopes-v1",
+    {},
+    undefined,
+    { getOnInit: true },
+);
 const beginning: number[] = [];
 const empty: Deck = new Map();
 
@@ -56,15 +63,18 @@ export type LineBoard = NonNullable<LineTraining["board"]>;
 
 export function useLineTraining(enabled: boolean, file: string, chapter: number) {
     const store = useContext(TreeStateContext)!;
-    const [settings, setSettings] = useAtom(preferences);
+    const [settings, setSettings] = useAtom(linePreferences);
     const repertoire = useStore(store, (s) => (enabled ? indexRepertoire(s.root) : null));
     const side = useStore(store, (s) => s.headers.orientation ?? "white");
     const scope = deckKey(file, chapter, side);
+    const [currentStart, setCurrentStart] = useState<{ scope: string; path: number[] }>();
     const anchor = useStore(store, (s) =>
         !enabled
             ? beginning
             : settings.start === "current"
-              ? s.position
+              ? currentStart?.scope === scope
+                  ? currentStart.path
+                  : s.position
               : settings.start === "marked"
                 ? (s.headers.start ?? beginning)
                 : beginning,
@@ -76,29 +86,79 @@ export function useLineTraining(enabled: boolean, file: string, chapter: number)
         () => (repertoire ? lineCatalog(store.getState().root, repertoire) : null),
         [store, repertoire],
     );
-    const lines = useMemo(
-        () => (catalog ? collectLines(catalog, side, anchor) : []),
-        [catalog, side, anchor],
+    const [scopes, setScopes] = useAtom(lineScopes);
+    const branch = scopes[scope];
+    const selectedBranch = useMemo(() => {
+        if (!branch || !catalog) return undefined;
+        let node = catalog.root;
+        const path: number[] = [];
+        for (const san of branch) {
+            const index = node.children.findIndex((child) => child.san === san);
+            if (index < 0) return undefined;
+            path.push(index);
+            node = node.children[index];
+        }
+        return path;
+    }, [branch, catalog]);
+    function selectStartingPoint(start: typeof settings.start) {
+        if (start === "current") setCurrentStart({ scope, path: store.getState().position });
+        setSettings((previous) => ({ ...previous, start }));
+    }
+    function selectBranch(path: number[], navigate = true) {
+        let node = store.getState().root;
+        const moves: string[] = [];
+        for (const index of path) {
+            const child = node.children[index];
+            if (!child?.san) return;
+            moves.push(child.san);
+            node = child;
+        }
+        setScopes((previous) => {
+            const next = { ...previous };
+            if (moves.length) next[scope] = moves;
+            else delete next[scope];
+            return next;
+        });
+        if (navigate) store.getState().goToMove(path);
+        selectStartingPoint("beginning");
+        showViewer(false);
+    }
+    const rawLines = useMemo(
+        () => (catalog ? collectLines(catalog, side, anchor, "practice", selectedBranch) : []),
+        [catalog, side, anchor, selectedBranch],
     );
     const [branchPool, setBranchPool] = useState<Line[]>();
-    const activeLines = branchPool ?? lines;
+    const [loaded, setLoaded] = useState<{ scope: string; cards: Deck }>();
+    const deck = loaded?.scope === scope ? loaded.cards : undefined;
+    const merge = settings.mergeTransposed !== false;
+    const activePool = branchPool ?? rawLines;
+    const groups = useMemo(
+        () => groupLineSchedules(activePool, deck ?? empty, merge, (l) => l.transpositionKey),
+        [activePool, deck, merge],
+    );
+    const activeLines = useMemo(() => groups.map((group) => group.line), [groups]);
     const weights = useLineWeights(activeLines, side, enabled && settings.method === "database");
     const [viewer, showViewer] = useState(false);
     // Explanatory variations stay out of both automatic queues. Only enumerate
     // them when the user explicitly requests the read-only list.
     const listed = useMemo(
-        () => (viewer && catalog ? collectLines(catalog, side, anchor, "viewer") : []),
-        [catalog, side, anchor, viewer],
+        () =>
+            viewer && catalog ? collectLines(catalog, side, anchor, "viewer", selectedBranch) : [],
+        [catalog, side, anchor, selectedBranch, viewer],
     );
     const [lineStatsSelected, selectStats] = useState(false);
-    const [loaded, setLoaded] = useState<{ scope: string; cards: Deck }>();
-    const deck = loaded?.scope === scope ? loaded.cards : undefined;
     const [error, setError] = useState("");
     const [now, setNow] = useState(Date.now);
-    const stats = useMemo(
-        () => lineStats(activeLines, deck ?? empty, now),
-        [activeLines, deck, now],
-    );
+    const stats = useMemo(() => {
+        const result = lineStats(activeLines, deck ?? empty, now);
+        for (const { alternatives } of groups)
+            for (const line of alternatives) {
+                const history = deck?.get(line.id);
+                result.correct += history?.correct ?? 0;
+                result.incorrect += history?.incorrect ?? 0;
+            }
+        return result;
+    }, [activeLines, deck, groups, now]);
     const [session, setSession] = useState<Session>();
     const live = useRef<Session | undefined>(undefined);
 
@@ -147,10 +207,12 @@ export function useLineTraining(enabled: boolean, file: string, chapter: number)
     function start(all: boolean, individual?: Line, branch?: { lines: Line[]; dueOnly: boolean }) {
         if (!enabled || !deck || live.current) return;
         const pool = branch
-            ? branch.lines.filter((l) => !branch.dueOnly || status(deck.get(l.id)) === "Due")
+            ? groupLineSchedules(branch.lines, deck, merge, (l) => l.transpositionKey)
+                  .map((group) => group.line)
+                  .filter((l) => !branch.dueOnly || status(deck.get(l.id)) === "Due")
             : individual
               ? [individual]
-              : lines.filter((l) => all || status(deck.get(l.id)) !== "Practiced");
+              : activeLines.filter((l) => all || status(deck.get(l.id)) !== "Practiced");
         if (!pool.length) return;
         setBranchPool(branch?.lines);
         showViewer(false);
@@ -260,6 +322,11 @@ export function useLineTraining(enabled: boolean, file: string, chapter: number)
         marked,
         scope,
         lines: activeLines,
+        groups,
+        anchor,
+        selectedBranch,
+        selectBranch,
+        selectStartingPoint,
         listed,
         deck,
         stats,

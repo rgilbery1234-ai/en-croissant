@@ -137,6 +137,8 @@ function BoardAnalysis() {
     scope: string;
     lines: Line[];
     dueOnly: boolean;
+    path: number[];
+    selectOnly: boolean;
   }>();
   const atomStore = useJotaiStore();
   const chapter = getTabGameNumber(currentTab);
@@ -152,7 +154,9 @@ function BoardAnalysis() {
       return;
     }
     if (!trainer.deck) return;
-    trainer.start(true, undefined, branchRequest);
+    trainer.selectBranch(branchRequest.path);
+    trainer.selectStats(true);
+    if (!branchRequest.selectOnly) trainer.start(true, undefined, branchRequest);
     setBranchRequest(undefined);
   }, [branchRequest, practicing, trainer, practiceState.phase]);
 
@@ -225,6 +229,8 @@ function BoardAnalysis() {
         scope: deckKey(file.path, page, next.headers.orientation ?? "white"),
         lines,
         dueOnly: action === "due",
+        path,
+        selectOnly: action === "scope",
       });
       setCurrentTabSelected("practice");
       setPracticeTabSelected("train");
@@ -342,7 +348,7 @@ function BoardAnalysis() {
             </Tabs.List>
             {isRepertoire && (
               <Tabs.Panel value="practice" flex={1} style={{ overflowY: "hidden" }}>
-                <PracticePanel trainer={trainer} />
+                <PracticePanel trainer={trainer} openExplorer={() => openExplorer()} />
               </Tabs.Panel>
             )}
             <Tabs.Panel value="info" flex={1} style={{ overflowY: "hidden" }}>
@@ -391,6 +397,7 @@ function BoardAnalysis() {
                   focusSearch={focusExplorer}
                   close={() => setShowExplorer(false)}
                   activate={activate}
+                  trainingPath={trainer.selectedBranch}
                 />
               </Suspense>
             ) : (

@@ -2,6 +2,7 @@ import { makeUci } from "chessops";
 import { INITIAL_FEN } from "chessops/fen";
 import { memoize } from "proxy-memoize";
 import { collectLines, lineCatalog, lineId, sideToMove } from "@/features/lineTraining/lines";
+import { transposedLineKey } from "@/features/lineTraining/transpositions";
 import { ANNOTATION_INFO } from "@/utils/annotation";
 import { indexRepertoire } from "@/utils/repertoireIndex";
 import type { GameHeaders, TreeNode } from "@/utils/treeReducer";
@@ -20,6 +21,7 @@ export type Entry = {
     start: number;
     end: number;
     lineId?: string;
+    transpositionKey?: string;
     manual: boolean;
     lastAlternate: number;
     search: string;
@@ -88,6 +90,7 @@ export const indexChapter = memoize(
         const chapterLabel = [rootOpening, headers.other?.Variation].filter(Boolean).join(": ");
         const standard = rootKey === initialPosition;
 
+        const trail: TreeNode[] = [];
         function walk(
             node: TreeNode,
             path: number[],
@@ -101,6 +104,7 @@ export const indexChapter = memoize(
             parent?: Entry,
             previous?: TreeNode,
         ): Entry {
+            trail.push(node);
             const found = (standard && moves && openings.get(moves)) || undefined;
             const opening = found ?? inherited;
             const openingChanged = found && found.name !== inherited?.name;
@@ -170,6 +174,7 @@ export const indexChapter = memoize(
             );
             if (!node.children.length && path.length) {
                 entry.name = openingChanged ? entry.name : opening?.name || entry.name;
+                if (entry.lineId) entry.transpositionKey = transposedLineKey(trail, 0, side, index);
                 leaves.push(entry);
             }
             const ownMove = sideToMove(node) === side;
@@ -192,6 +197,7 @@ export const indexChapter = memoize(
                 entry.children.push(childEntry);
             }
             entry.end = leaves.length;
+            trail.pop();
             return entry;
         }
         const tree = walk(root, [], "", "", "", "", -1, false);
@@ -248,17 +254,6 @@ export function matches(entry: Entry, query: string, alias?: string) {
 
 export function branchLines(root: TreeNode, chapter: Chapter, entry: Entry, leafOnly = false) {
     if (leafOnly && !entry.lineId) return [];
-    const lines = collectLines(lineCatalog(root), chapter.side, [], "viewer");
-    if (leafOnly) return lines.filter((line) => line.id === entry.lineId);
-    return lines.filter((line) => {
-        if (!entry.path.every((choice, ply) => line.path[ply] === choice)) return false;
-        // An explicitly selected prefix is part of the saved line. Below it
-        // retain the first-saved-response rule and the complete line's FSRS ID.
-        return line.path.every(
-            (choice, ply) =>
-                ply < entry.path.length ||
-                choice === 0 ||
-                sideToMove(line.nodes[ply]) !== chapter.side,
-        );
-    });
+    const lines = collectLines(lineCatalog(root), chapter.side, [], "practice", entry.path);
+    return leafOnly ? lines.filter((line) => line.id === entry.lineId) : lines;
 }

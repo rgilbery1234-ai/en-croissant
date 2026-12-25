@@ -39,3 +39,13 @@
     display: none;
   }
 }
+
+.alternatives {
+  border-inline-start: 1px solid var(--mantine-color-default-border);
+  margin-block-start: var(--mantine-spacing-xs);
+  padding-inline-start: var(--mantine-spacing-xs);
+}
+
+.alternatives summary {
+  cursor: pointer;
+}
