@@ -13,13 +13,15 @@ export default memo(function LineOpening({
   ply: number;
 }) {
   const opening = playedOpening(positions, ply, openings);
-  const [family, variation] = opening?.name.split(/:\s*/, 2) ?? [];
+  const [family, ...parts] = opening?.name.split(/:\s*/) ?? [];
+  const variation = parts.join(": ");
+  const namedVariation = variation && !/^(normal|main) variation$/i.test(variation);
   return (
     <div className={classes.opening} data-line-opening>
       <Text fw={600} size="sm" truncate title={family}>
         {family ?? "Line practice"}
       </Text>
-      {variation && (
+      {namedVariation && (
         <Text c="dimmed" size="xs" truncate title={variation}>
           {variation}
         </Text>

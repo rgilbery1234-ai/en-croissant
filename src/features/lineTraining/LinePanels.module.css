@@ -25,7 +25,7 @@
   align-self: center;
   min-inline-size: 0;
   display: grid;
-  grid-template-rows: minmax(62px, auto) minmax(72px, auto);
+  grid-template-rows: minmax(62px, auto) 94px;
   text-align: center;
 }
 
@@ -60,13 +60,23 @@
   opacity: 0.85;
 }
 
+@container line-panel (height < 330px) {
+  .session {
+    gap: 5px;
+  }
+
+  .sessionProgress {
+    padding-block-start: 5px;
+  }
+}
+
 @container line-panel (height < 255px) {
   .session {
     gap: 4px;
   }
 
   .sessionBody {
-    grid-template-rows: minmax(51px, auto) minmax(48px, auto);
+    grid-template-rows: minmax(51px, auto) 48px;
   }
 
   .session .ratingHint {

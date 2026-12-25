@@ -29,7 +29,7 @@ import {
   useState,
 } from "react";
 import classes from "./LinePanels.module.css";
-import { type Line, lineText, type Settings, status } from "./lines";
+import { type Line, lineText, type Settings, sideToMove, status } from "./lines";
 import { playedMoveRows } from "./presentation";
 import { loadLogs, type Review } from "./storage";
 import type { LineTraining } from "./useLineTraining";
@@ -43,7 +43,7 @@ function LineStats({ trainer }: Props) {
   const completed = stats.Due + stats.Practiced;
   const progress = lines.length ? Math.round((100 * completed) / lines.length) : 0;
   return (
-    <Stack gap={5} className={classes.summary}>
+    <Stack gap={5}>
       <Group justify="space-between">
         <Text size="xs" fw={500}>
           Progress (lines)
@@ -329,7 +329,10 @@ export function LineSession({ trainer, children }: Props & { children: ReactNode
   const detail =
     (failed || run.feedback) && mistake
       ? `Expected ${mistake.expected}, you played ${mistake.played}.`
-      : run.hint || (run.phase === "user" ? "Find the continuation on the board." : undefined);
+      : run.hint ||
+        (run.phase === "user"
+          ? `Find the continuation for ${sideToMove(run.line.nodes[run.ply]) === "white" ? "White" : "Black"}.`
+          : undefined);
   const panel = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const container = panel.current?.closest('[role="tabpanel"]');
@@ -363,7 +366,7 @@ export function LineSession({ trainer, children }: Props & { children: ReactNode
       </Suspense>
 
       <div className={classes.sessionBody}>
-        <div className={classes.prompt} role="status">
+        <div role="status">
           <Text
             key={title}
             component="h3"
