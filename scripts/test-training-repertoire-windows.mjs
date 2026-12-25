@@ -117,11 +117,18 @@ export async function verifyTrainingRepertoire({
     await view("Lines");
     await wait(
       () =>
-        document.querySelector("#topRight button[aria-expanded]")?.textContent.includes("Exchange"),
+        [...document.querySelectorAll("#topRight button[aria-expanded]")].some(
+          (node) =>
+            node.textContent.startsWith("Repertoire Explorer") &&
+            node.textContent.includes("Exchange"),
+        ),
       "restored Exchange scope",
     );
     await expand();
-    await wait(() => !!document.querySelector("[data-pinned]"), "restored pinned entries");
+    await wait(
+      () => document.querySelectorAll("[data-pinned]").length >= 2,
+      "restored group and line pins",
+    );
     assert.equal(await js(() => localStorage.getItem("repertoire-explorer-v1")), saved.preferences);
     await openRepertoire(documents, "Practice verification");
     assert.equal(await js((key) => localStorage.getItem(key), saved.classicKey), saved.classic);
