@@ -1330,7 +1330,11 @@ async function verifyExplorerUpgrade({ explorer: previousExplorer, ...incoming }
   await openTrainingRepertoire("Drill");
   await choose("Lines");
   await stats("1 due · 0 unseen · 1 eligible");
-  assert.equal(await breadcrumb(), selected);
+  await awaitBrowser(
+    (selected) => document.querySelector('[aria-label="Line training scope"]')?.textContent === selected,
+    "the restored scope breadcrumb after the lazy panel loads",
+    selected,
+  );
   await clickButton('[aria-label="Line training scope"] button', "Entire repertoire");
   await stats("2 due · 0 unseen · 2 eligible");
   assert.deepEqual(await snapshotLines(), incoming);
