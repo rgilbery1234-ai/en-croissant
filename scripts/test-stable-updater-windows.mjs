@@ -1305,7 +1305,7 @@ async function verifyExplorerUpgrade({ explorer: previousExplorer, ...incoming }
     if (input.checked !== enabled) input.click();
     return input.checked === enabled;
   }, "merge setting", enabled);
-  const breadcrumb = () => browser(() => document.querySelector('[aria-label="Line training scope"]')?.innerText);
+  const breadcrumb = () => browser(() => document.querySelector('[aria-label="Line training scope"]')?.textContent);
   assert.deepEqual(await readSettings(socket), stored);
   assert.deepEqual(await snapshotLines(), incoming);
   assert.deepEqual(await readExplorerPreferences(), previousExplorer);
