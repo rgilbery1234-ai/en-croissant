@@ -49,3 +49,15 @@ The Windows test opened Classic and Full Repertoire Practice, rated a Classic re
 | Active training                   | [Before](screenshots/training-repertoire-01612/before/06-active.png)          | [After](screenshots/training-repertoire-01612/after/06-active.png)          |
 | Incorrect move feedback           | [Before](screenshots/training-repertoire-01612/before/07-incorrect.png)       | [After](screenshots/training-repertoire-01612/after/07-incorrect.png)       |
 | Successful completion and ratings | [Before](screenshots/training-repertoire-01612/before/08-rating.png)          | [After](screenshots/training-repertoire-01612/after/08-rating.png)          |
+
+## Final visual polish
+
+The Lines panel now uses the Positions trainer's spacing and primary button styling. Progress and the practice controls sit above the Explorer disclosure, so the list expands below Start and All. The inline Explorer drops its outer border, keeps a compact scrollable list, and adds a move label only to same-name pins. Active line training shows the prompt, feedback, controls and progress. Correct, Incorrect, Accuracy and Streak are omitted from the session display. FSRS review records still appear in the line logs.
+
+| View                                  | 1920 × 1080                                                                    | 1366 × 768                                                                   |
+| ------------------------------------- | ------------------------------------------------------------------------------ | ---------------------------------------------------------------------------- |
+| Lines, Explorer collapsed             | [Full HD](screenshots/training-repertoire-01612/polish/lines-1920x1080.png)    | [Laptop](screenshots/training-repertoire-01612/polish/lines-1366x768.png)    |
+| Explorer expanded with same-name pins | [Full HD](screenshots/training-repertoire-01612/polish/explorer-1920x1080.png) | [Laptop](screenshots/training-repertoire-01612/polish/explorer-1366x768.png) |
+| Active Line Training                  | [Full HD](screenshots/training-repertoire-01612/polish/active-1920x1080.png)   | [Laptop](screenshots/training-repertoire-01612/polish/active-1366x768.png)   |
+
+The [targeted Windows UI run](https://github.com/rgilbery1234-ai/en-croissant/actions/runs/51808870571) verified that Start and All were visible with Explorer expanded at both viewport sizes. It distinguished the two Exchange pins by their moves, then confirmed that studying the pinned line preserved the selected scope. Active Line Training omitted the session score row and recorded both the failed attempt and the successful retry. All 103 automated tests passed. The earlier 360-variation and Stockfish benchmark remains the performance reference.
