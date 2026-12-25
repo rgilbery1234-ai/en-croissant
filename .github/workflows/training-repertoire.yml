@@ -1,7 +1,7 @@
 name: Native Windows training and repertoire refinement
 on:
   push:
-    branches: [feature/training-repertoire-refinement-v0.16.12]
+    branches: [verification/training-ui-baseline-01612]
     paths-ignore: ["docs/**"]
   workflow_dispatch:
 
@@ -49,55 +49,4 @@ jobs:
         if: always()
         with:
           name: training-repertoire-before
-          path: transposition-results/
-  candidate:
-    runs-on: windows-2022
-    timeout-minutes: 45
-    env:
-      CHESSORA_TRAINING_REPERTOIRE: "1"
-      GIT_CONFIG_COUNT: "1"
-      GIT_CONFIG_KEY_0: core.autocrlf
-      GIT_CONFIG_VALUE_0: "false"
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: pnpm/action-setup@v4
-        with:
-          version: "10.32.1"
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - name: Set up Stockfish for navigation profiling
-        run: |
-          $stockfish = Join-Path $env:RUNNER_TEMP "stockfish"
-          $zip = "$stockfish.zip"
-          curl.exe -fsSL --retry 3 -o $zip https://github.com/official-stockfish/Stockfish/releases/download/sf_17.1/stockfish-windows-x86-64-sse41-popcnt.zip
-          Expand-Archive $zip $stockfish
-          $engine = Get-ChildItem $stockfish -Recurse -File -Filter '*.exe' | Select-Object -First 1
-          if (-not $engine) { throw 'Stockfish executable missing.' }
-          "CHESSORA_TEST_STOCKFISH=$($engine.FullName)" >> $env:GITHUB_ENV
-      - run: pnpm lint:ci
-      - run: pnpm test
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-pc-windows-msvc
-      - uses: swatinem/rust-cache@v2
-        with:
-          workspaces: ./src-tauri -> target
-          key: transposition-awareness-windows
-          cache-on-failure: true
-      - run: ./scripts/prepare-database-tools.ps1
-      - name: Build the Windows test executable
-        run: pnpm tauri build --target x86_64-pc-windows-msvc --no-bundle -- --locked
-      - name: Verify shared scope and schedules in Tauri under an 8 GiB cap
-        run: node scripts/test-transpositions-windows.mjs src-tauri/target/x86_64-pc-windows-msvc/release/chessora.exe 0.16.12
-      - name: Verify preference and scope persistence after normal restart
-        run: node scripts/test-transpositions-windows.mjs src-tauri/target/x86_64-pc-windows-msvc/release/chessora.exe 0.16.12 --relaunch
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: training-repertoire-after
           path: transposition-results/

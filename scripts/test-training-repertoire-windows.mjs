@@ -230,7 +230,7 @@ export async function verifyTrainingRepertoire({
   await profileNavigation("large, Explorer closed");
   await view("Lines");
   await expand();
-  await wait(() => !!document.querySelector(explorer), "Explorer loaded");
+  await wait(() => !!document.querySelector("[data-repertoire-explorer]"), "Explorer loaded");
   // In v0.16.11 the standalone Explorer makes the arrow buttons read-only, but
   // the shared keyboard navigation remains available on the board.
   await profileNavigation("large, Explorer open");
