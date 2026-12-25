@@ -1,0 +1,179 @@
+import { Provider } from "jotai";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { TreeStateContext } from "@/components/common/TreeStateContext";
+import { createTreeStore, type TreeStore } from "@/state/store/tree";
+import { playSound } from "@/utils/sound";
+import { saveReview } from "./storage";
+import { useLineTraining, type LineTraining } from "./useLineTraining";
+
+vi.mock("@/utils/sound", () => ({ playSound: vi.fn() }));
+vi.mock("./useLineWeights", () => ({ useLineWeights: () => new Map() }));
+vi.mock("./storage", async (original) => ({
+  ...(await original<typeof import("./storage")>()),
+  loadDeck: async () => new Map(),
+  saveReview: vi.fn(async () => {}),
+}));
+
+let root: Root;
+let store: TreeStore;
+let trainer: LineTraining;
+function Host({ chapter }: { chapter: number }) {
+  trainer = useLineTraining(true, "fixture", chapter);
+  return null;
+}
+function render(chapter: number) {
+  root.render(
+    <Provider>
+      <TreeStateContext.Provider value={store}>
+        <Host chapter={chapter} />
+      </TreeStateContext.Provider>
+    </Provider>,
+  );
+}
+beforeEach(async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.useFakeTimers();
+  localStorage.clear();
+  store = createTreeStore();
+  store.getState().makeMoves({ payload: ["e4", "c5", "Nf3"] });
+  store.setState({ position: [0], dirty: false });
+  vi.clearAllMocks();
+  root = createRoot(document.createElement("div"));
+  await act(async () => render(0));
+  await act(async () => trainer.start(false));
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+it.each(["stop", "chapter", "close"])(
+  "invalidates a pending opponent reply on %s",
+  async (action) => {
+    const original = store.getState();
+    const old = trainer.board!;
+    await act(async () => old.play("e4"));
+    expect(trainer.session?.run.phase).toBe("opponent");
+    if (action === "stop") await act(async () => trainer.stop());
+    if (action === "chapter") await act(async () => render(1));
+    if (action === "close") await act(async () => root.unmount());
+    await act(async () => {
+      old.play("e4");
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    expect(playSound).toHaveBeenCalledTimes(1);
+    expect(saveReview).not.toHaveBeenCalled();
+    expect(store.getState()).toBe(original);
+    expect(action === "close" || !trainer.session).toBe(true);
+  },
+);
+it("consumes a correct prompt and its rating exactly once, ignoring stale input", async () => {
+  const move = trainer.board!.play;
+  await act(async () => {
+    move("e4");
+    move("e4");
+  });
+  expect(trainer.board?.node.san).toBe("e4");
+  expect(trainer.board?.unlocked).toBe(false);
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(499);
+  });
+  expect(trainer.board?.node.san).toBe("e4");
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(1);
+  });
+  expect(trainer.board?.node.san).toBe("c5");
+  await act(async () => trainer.board!.play("Nf3"));
+  expect(trainer.session?.run.phase).toBe("rate");
+  const rate = trainer.rate;
+  await act(async () => {
+    rate(3);
+    rate(4);
+  });
+  expect(saveReview).toHaveBeenCalledTimes(1);
+  expect(playSound).toHaveBeenCalledTimes(3);
+  expect(trainer.stats).toMatchObject({ Practiced: 1, correct: 1, Unseen: 0 });
+  expect(store.getState().dirty).toBe(false);
+  expect(store.getState().position).toEqual([0]);
+});
+it("keeps failed reviews retryable if persistent storage rejects the write", async () => {
+  vi.mocked(saveReview).mockRejectedValueOnce(new Error("full"));
+  await act(async () => trainer.board!.play("d4"));
+  expect(trainer.session?.error).toContain("full");
+  expect(trainer.stats.Unseen).toBe(1);
+  await act(async () => {
+    trainer.retrySave();
+  });
+  expect(trainer.session?.error).toBeUndefined();
+  expect(trainer.stats.incorrect).toBe(1);
+  expect(trainer.deck?.size).toBe(1);
+});
+
+it("retries the same saved line without consuming another slot", async () => {
+  const line = trainer.session!.run.line;
+  await act(async () => trainer.board!.play("d4"));
+  expect(trainer.session?.incorrect).toBe(1);
+  await act(async () => trainer.retry());
+  expect(trainer.session).toMatchObject({ number: 1, total: 1, incorrect: 1 });
+  expect(trainer.session!.run.line).toBe(line);
+  expect(trainer.session!.run.mistakes).toEqual([]);
+});
+
+it("limits an explorer session to the supplied line IDs and treats unseen lines as distinct from due", async () => {
+  const [line] = trainer.lines;
+  await act(async () => trainer.stop());
+  await act(async () => trainer.start(true, undefined, { lines: [line], dueOnly: true }));
+  expect(trainer.session).toBeUndefined();
+  await act(async () => trainer.start(true, undefined, { lines: [line], dueOnly: false }));
+  expect(trainer.session?.total).toBe(1);
+  expect(trainer.session?.run.line.id).toBe(line.id);
+  await act(async () => trainer.board!.play("d4"));
+  await act(async () => trainer.stop());
+  await act(async () => vi.advanceTimersByTimeAsync(16 * 60 * 1000));
+  await act(async () => trainer.start(true, undefined, { lines: [line], dueOnly: true }));
+  expect(trainer.session?.run.line.id).toBe(line.id);
+  expect(trainer.deck?.get(line.id)?.incorrect).toBe(1);
+});
+
+it("shares the explicit branch with the queue and never retargets it during study", async () => {
+  await act(async () => {
+    trainer.stop();
+    store.getState().goToMove([]);
+    store.getState().makeMoves({ payload: ["e4", "e5", "Nf3"] });
+  });
+  expect(trainer.lines).toHaveLength(2);
+  const second = trainer.lines[1];
+  await act(async () => trainer.selectBranch(second.path.slice(0, 2)));
+  expect(trainer.lines.map((line) => line.id)).toEqual([second.id]);
+
+  await act(async () => store.getState().goToMove([0, 0]));
+  expect(trainer.lines.map((line) => line.id)).toEqual([second.id]);
+  expect(trainer.selectedBranch).toEqual(second.path.slice(0, 2));
+  await act(async () => trainer.start(true));
+  expect(trainer.session?.run.line.id).toBe(second.id);
+
+  await act(async () => {
+    trainer.stop();
+    trainer.selectBranch([], false);
+  });
+  expect(trainer.lines).toHaveLength(2);
+  expect(trainer.selectedBranch).toBeUndefined();
+  expect(store.getState().position).toEqual([0, 0]);
+});
+
+it("captures the board starting position until the user explicitly chooses it again", async () => {
+  await act(async () => {
+    trainer.stop();
+    trainer.selectStartingPoint("current");
+  });
+  const [partial] = trainer.lines;
+  expect(trainer.anchor).toEqual([0]);
+  await act(async () => store.getState().goToMove([]));
+  expect(trainer.anchor).toEqual([0]);
+  expect(trainer.lines[0].id).toBe(partial.id);
+  await act(async () => trainer.selectStartingPoint("current"));
+  expect(trainer.anchor).toEqual([]);
+  expect(trainer.lines[0].id).not.toBe(partial.id);
+});

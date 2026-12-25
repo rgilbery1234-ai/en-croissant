@@ -1,0 +1,85 @@
+name: Native Windows training refinement
+on:
+  push:
+    branches: [feature/training-refinement-v0.16.11]
+    paths-ignore: ["docs/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  baseline:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    env:
+      CHESSORA_REFINEMENT_ONLY: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: "10.32.1"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Install and check the public Stable baseline on the runner
+        run: |
+          $installer = Join-Path $env:RUNNER_TEMP "Chessora_0.16.10_x64-setup.exe"
+          Invoke-WebRequest -Uri "https://github.com/rgilbery1234-ai/en-croissant/releases/download/chessora-v0.16.10/Chessora_0.16.10_x64-setup.exe" -OutFile $installer
+          if ((Get-FileHash $installer).Hash -ne "379E597A2323F12A4D8060F9B7EB7E810F5886AC0066D3345C91CC6E6DBA8569") {
+            throw "Stable installer checksum mismatch."
+          }
+          $process = Start-Process $installer -ArgumentList "/S" -PassThru -Wait
+          if ($process.ExitCode -ne 0) { throw "Stable installation failed." }
+          node scripts/test-transpositions-windows.mjs "$env:LOCALAPPDATA\Chessora\chessora.exe" 0.16.10
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: training-refinement-before
+          path: transposition-results/
+  candidate:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    env:
+      CHESSORA_REFINEMENT_ONLY: "1"
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: "false"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: "10.32.1"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint:ci
+      - run: pnpm test
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: ./src-tauri -> target
+          key: transposition-awareness-windows
+          cache-on-failure: true
+      - run: ./scripts/prepare-database-tools.ps1
+      - name: Build the Windows test executable
+        run: pnpm tauri build --target x86_64-pc-windows-msvc --no-bundle -- --locked
+      - name: Verify shared scope and schedules in Tauri under an 8 GiB cap
+        run: node scripts/test-transpositions-windows.mjs src-tauri/target/x86_64-pc-windows-msvc/release/chessora.exe 0.16.11
+      - name: Verify preference and scope persistence after normal restart
+        run: node scripts/test-transpositions-windows.mjs src-tauri/target/x86_64-pc-windows-msvc/release/chessora.exe 0.16.11 --relaunch
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: training-refinement-after
+          path: transposition-results/

@@ -1,0 +1,178 @@
+.train {
+  container: line-panel / size;
+  min-width: 0;
+  overflow-y: auto;
+}
+
+.session {
+  min-block-size: max(0px, calc(100cqh - 2 * var(--mantine-spacing-sm)));
+  min-inline-size: 0;
+  display: grid;
+  grid-template-rows: auto auto 1fr auto;
+  gap: 8px;
+}
+
+.sessionHeader {
+  min-block-size: 27px;
+}
+
+.opening {
+  min-block-size: 39px;
+  min-inline-size: 0;
+}
+
+.sessionBody {
+  align-self: center;
+  min-inline-size: 0;
+  display: grid;
+  grid-template-rows: minmax(62px, auto) 94px;
+  text-align: center;
+}
+
+.promptTitle {
+  margin: 0 0 4px;
+  font-size: var(--mantine-font-size-lg);
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.sessionActions {
+  min-inline-size: 0;
+  display: grid;
+  place-items: start center;
+}
+
+.sessionProgress {
+  padding-block-start: 7px;
+  border-block-start: 1px solid var(--mantine-color-default-border);
+}
+
+.session .rating {
+  gap: 5px;
+}
+
+.startCount,
+.sessionProgress {
+  font-variant-numeric: tabular-nums;
+}
+
+.startCount {
+  opacity: 0.85;
+}
+
+@container line-panel (height < 330px) {
+  .session {
+    gap: 5px;
+  }
+
+  .sessionProgress {
+    padding-block-start: 5px;
+  }
+}
+
+@container line-panel (height < 255px) {
+  .session {
+    gap: 4px;
+  }
+
+  .sessionBody {
+    grid-template-rows: minmax(51px, auto) 48px;
+  }
+
+  .session .ratingHint {
+    display: none;
+  }
+}
+
+.playedPane {
+  min-block-size: 0;
+  overflow-y: auto;
+}
+
+.playedHeading {
+  padding: 10px 13px 8px;
+  border-block-end: 1px solid var(--mantine-color-default-border);
+}
+
+.playedList {
+  margin: 5px 0;
+  padding: 0;
+  list-style: none;
+}
+
+.playedList li {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 3px 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.playedList li > :first-child {
+  min-inline-size: 2.1em;
+  text-align: end;
+}
+
+.playedList li[data-last] {
+  font-weight: 600;
+}
+
+.playedEmpty {
+  padding: 10px 13px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .promptTitle {
+    animation: prompt-in 110ms ease-out;
+  }
+}
+
+@keyframes prompt-in {
+  from {
+    opacity: 0.7;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@container line-panel (width < 345px) {
+  .startRow {
+    gap: 5px;
+  }
+  .startRow button {
+    padding-inline: 7px;
+  }
+  .startRow [data-position="left"] {
+    display: none;
+  }
+}
+
+.alternatives {
+  border-inline-start: 1px solid var(--mantine-color-default-border);
+  margin-block-start: var(--mantine-spacing-xs);
+  padding-inline-start: var(--mantine-spacing-xs);
+}
+
+.alternatives summary {
+  cursor: pointer;
+}
+
+.progressCounts {
+  padding-block: 3px;
+}
+
+.scope {
+  border-block-start: 1px solid var(--mantine-color-default-border);
+  padding-block-start: 3px;
+}
+
+.scopeToggle {
+  padding: 4px 3px;
+  min-width: 0;
+  border-radius: var(--mantine-radius-sm);
+}
+
+.scopeToggle:hover {
+  background: var(--mantine-color-default-hover);
+}

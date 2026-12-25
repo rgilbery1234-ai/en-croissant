@@ -1,0 +1,118 @@
+name: Chessora Build latency benchmark
+on:
+  push:
+    branches: [feature/build-search-performance, feature/original-movement]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  baseline:
+    if: github.repository == 'rgilbery1234-ai/en-croissant' && contains(github.event.head_commit.message, '[profile baseline]')
+    runs-on: windows-2022
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: '10.32.1'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Profile the released 0.15.8 installer against the live Gigabase
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          curl.exe -fsSL --retry 3 -o baseline.exe https://github.com/rgilbery1234-ai/en-croissant/releases/download/chessora-v0.15.8/Chessora_0.15.8_x64-setup.exe
+          if ((Get-FileHash baseline.exe -Algorithm SHA256).Hash -ne 'a6bcf5ccbefbbb94f58d37835bf003e44551e6023a8b8d774dcfd89e73df5b4d') { throw 'Baseline installer checksum mismatch.' }
+          node scripts/test-build-latency-windows.mjs baseline.exe 0.15.8 latency-results
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build-latency-baseline
+          path: latency-results/
+
+  candidate:
+    if: github.repository == 'rgilbery1234-ai/en-croissant' && !contains(github.event.head_commit.message || '', '[profile baseline]')
+    runs-on: windows-2022
+    timeout-minutes: 85
+    env:
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: '10.32.1'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: ./src-tauri -> target
+          cache-on-failure: true
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint:ci
+      - run: pnpm test
+      - run: ./scripts/prepare-database-tools.ps1
+      - name: Build the unpublished Windows preview
+        id: bundle
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $version = node scripts/updater-release.mjs version
+          $installer = "Chessora_${version}_x64-setup.exe"
+          "version=$version" >> $env:GITHUB_OUTPUT
+          pnpm tauri build --target x86_64-pc-windows-msvc --bundles nsis -- --locked
+          New-Item -ItemType Directory preview
+          Copy-Item "src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/$installer" preview
+          Copy-Item LICENSE, docs/EDITION.md, docs/THIRD-PARTY.md preview
+          git archive --format=zip --output=preview/Chessora-preview-source.zip HEAD
+          git rev-parse HEAD | Set-Content preview/SOURCE-COMMIT.txt
+          Get-ChildItem preview -Filter *.exe | ForEach-Object {
+            "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash)  $($_.Name)"
+          } | Set-Content preview/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Chessora-${{ steps.bundle.outputs.version }}-Windows-x64-preview
+          path: preview/
+          if-no-files-found: error
+      - run: cargo test --locked --release --target x86_64-pc-windows-msvc --manifest-path src-tauri/Cargo.toml
+
+  performance:
+    if: github.ref_name == 'feature/build-search-performance'
+    needs: candidate
+    runs-on: windows-2022
+    timeout-minutes: 110
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: '10.32.1'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@v4
+        with:
+          name: Chessora-0.15.9-Windows-x64-preview
+          path: preview
+      - run: node scripts/test-build-latency-windows.mjs preview/Chessora_0.15.9_x64-setup.exe 0.15.9 latency-results
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build-latency-candidate
+          path: latency-results/

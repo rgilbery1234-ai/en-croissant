@@ -1,3 +1,4 @@
+import UpdateSettings from "@/features/updates/UpdateSettings";
 import {
   ActionIcon,
   Card,
@@ -30,7 +31,6 @@ import { useLoaderData } from "@tanstack/react-router";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useAtom } from "jotai";
 import { RESET } from "jotai/utils";
-import posthog from "posthog-js";
 import { useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -59,7 +59,6 @@ import {
   storedDocumentDirAtom,
   storedEnginesDirAtom,
   storedPuzzlesDirAtom,
-  telemetryEnabledAtom,
 } from "@/state/atoms";
 import { keyMapAtom } from "@/state/keybinds";
 import FileInput from "../common/FileInput";
@@ -127,25 +126,13 @@ function SettingRow({
 
 function TelemetrySwitch() {
   const { t } = useTranslation();
-  const [enabled, setEnabled] = useAtom(telemetryEnabledAtom);
   return (
     <Switch
       onLabel={t("Common.On")}
       offLabel={t("Common.Off")}
       size="lg"
-      checked={enabled}
-      onChange={(event) => {
-        const newValue = event.currentTarget.checked;
-        setEnabled(newValue);
-        if (newValue) {
-          posthog.opt_in_capturing();
-        } else {
-          posthog.opt_out_capturing();
-        }
-      }}
-      styles={{
-        track: { cursor: "pointer" },
-      }}
+      checked={false}
+      disabled
     />
   );
 }
@@ -800,7 +787,7 @@ export default function Page() {
         <ScrollArea flex={1} px="md">
           {renderSearchResults()}
           <Text size="xs" c="dimmed" ta="right" py="md">
-            En Croissant v{version}
+            Chessora v{version}
           </Text>
         </ScrollArea>
       ) : (
@@ -840,6 +827,7 @@ export default function Page() {
             <Tabs.Tab value="repertoire" leftSection={<IconBook size="1rem" />}>
               {t("Settings.Repertoire")}
             </Tabs.Tab>
+            <Tabs.Tab value="updates">Updates</Tabs.Tab>
             <Tabs.Tab value="privacy" leftSection={<IconShield size="1rem" />}>
               {t("Settings.Privacy")}
             </Tabs.Tab>
@@ -953,6 +941,9 @@ export default function Page() {
                   {renderCategorySettings("repertoire")}
                 </Tabs.Panel>
 
+                <Tabs.Panel value="updates">
+                  <UpdateSettings />
+                </Tabs.Panel>
                 <Tabs.Panel value="privacy">
                   <Text size="lg" fw={500} className={classes.title}>
                     {t("Settings.Privacy")}
@@ -965,7 +956,7 @@ export default function Page() {
               </Card>
             </ScrollArea>
             <Text size="xs" c="dimmed" ta="right">
-              En Croissant v{version}
+              Chessora v{version}
             </Text>
           </Stack>
         </Tabs>

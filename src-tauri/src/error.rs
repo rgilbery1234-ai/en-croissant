@@ -90,6 +90,9 @@ pub enum Error {
     #[error("Engine disconnected")]
     EngineDisconnected,
 
+    #[error("Search stopped")]
+    SearchStopped,
+
     #[error("Analysis cancelled")]
     AnalysisCancelled,
 }
