@@ -114,7 +114,6 @@ export default function Explorer({
   const store = useContext(TreeStateContext)!;
   const root = useStore(store, (s) => s.root);
   const headers = useStore(store, (s) => s.headers);
-  const position = useStore(store, (s) => s.position);
   const current = useMemo(() => indexChapter({ root, headers, openings }), [root, headers]);
   const [hierarchyMode, setHierarchyMode] = useAtom(hierarchyModeAtom);
   const [allPrefs, save] = useAtom(explorerPreferences);
@@ -300,9 +299,7 @@ export default function Explorer({
     };
   }, [view, chapters, sourceFile.path]);
   const missHistory = misses?.path === sourceFile.path ? misses.byChapter : undefined;
-  const location = current.byPath.get(position.join(","));
-  const currentKey = location?.positionKey;
-  const selected = locationKey(chapter, location?.id ?? "");
+  const currentLocation = () => current.byPath.get(store.getState().position.join(","));
   const searching = !!query.trim() || filter !== filters[0] || view !== views[0] || !!target;
   const reveal = (entry: Entry, source: Source, path = sourceFile.path) =>
     update((prev) => {
@@ -322,8 +319,9 @@ export default function Explorer({
       sourceFile.path,
     );
   const nameOf = (row: Row) =>
-    row.projected?.name ||
     sourcePrefs.names[keyFor(row.source, row.entry)]?.trim() ||
+    (training && row.entry === row.source.model.tree && row.projected?.opening) ||
+    row.projected?.name ||
     (row.entry === row.source.model.tree && row.entry.name === "Untitled chapter"
       ? displayChapterTitle(row.source.model)
       : row.entry.name);
@@ -589,14 +587,27 @@ export default function Explorer({
     );
   }
 
-  const highlighted =
-    sourceFile.path === file.path && !searching
-      ? rows.findLastIndex(
-          (row) =>
-            row.source.chapter === chapter &&
-            within((row.projected?.first ?? row.entry).path, position),
-        )
-      : -1;
+  const rowByPath = useMemo(() => {
+    const paths = new Map<string, number>();
+    if (sourceFile.path === file.path)
+      rows.forEach(({ source, entry, pinned, projected }, index) => {
+        if (source.chapter !== chapter) return;
+        const first = searching ? entry.path : (projected?.first.path ?? entry.path);
+        const key = first.join(",");
+        if (!pinned || !paths.has(key)) paths.set(key, index);
+      });
+    return paths;
+  }, [chapter, file.path, rows, searching, sourceFile.path]);
+  // A board move within the same collapsed row need not render the Explorer.
+  // Subscribe to its visible highlight instead of the full position path.
+  const highlighted = useStore(store, ({ position }) => {
+    const min = searching ? position.length : 0;
+    for (let n = position.length; n >= min; n--) {
+      const index = rowByPath.get(position.slice(0, n).join(","));
+      if (index !== undefined) return index;
+    }
+    return -1;
+  });
   const focusIndex = Math.max(
     0,
     rows.findIndex((row) => keyFor(row.source, row.entry) === activeId),
@@ -647,20 +658,22 @@ export default function Explorer({
           Collapse all
         </Menu.Item>
         <Menu.Item
-          disabled={!currentKey}
           onClick={() => {
-            clearSearch();
-            setTarget(currentKey);
+            const key = currentLocation()?.positionKey;
+            if (key) {
+              clearSearch();
+              setTarget(key);
+            }
           }}
         >
           Find current position
         </Menu.Item>
         <Menu.Item
-          disabled={!location}
-          onClick={() =>
-            location &&
-            bookmark({ source: { chapter, model: current }, entry: location, depth: 0 }, file.path)
-          }
+          onClick={() => {
+            const entry = currentLocation();
+            if (entry)
+              bookmark({ source: { chapter, model: current }, entry, depth: 0 }, file.path);
+          }}
         >
           Toggle bookmark for current position
         </Menu.Item>
@@ -921,8 +934,7 @@ export default function Explorer({
                 !!trainingPath &&
                 trainingPath.length === entry.path.length &&
                 within(trainingPath, entry.path);
-              const isCurrent =
-                sourceFile.path === file.path && (key === selected || item.index === highlighted);
+              const isCurrent = item.index === highlighted;
               return (
                 <Group
                   key={item.key}

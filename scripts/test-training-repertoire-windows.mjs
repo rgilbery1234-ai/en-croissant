@@ -3,7 +3,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { lineSnapshot } from "./test-line-training-windows.mjs";
-import { invoke, webViewCommand } from "./windows-webview.mjs";
+import { invoke, until, webViewCommand } from "./windows-webview.mjs";
 
 const french =
   '[Event "French prep"]\n[Orientation "black"]\n\n' +
@@ -51,6 +51,7 @@ export async function verifyTrainingRepertoire({
       writeFileSync(join(output, name + ".png"), Buffer.from(shot.data, "base64"));
     } finally {
       await webViewCommand(socket, "Emulation.clearDeviceMetricsOverride");
+      await sleep(350);
     }
   };
   async function move(from, to) {
@@ -69,8 +70,10 @@ export async function verifyTrainingRepertoire({
       for (const type of ["mousePressed", "mouseReleased"])
         await webViewCommand(socket, "Input.dispatchMouseEvent", {
           type,
-          ...xy,
+          x: Math.round(xy.x),
+          y: Math.round(xy.y),
           button: "left",
+          buttons: type === "mousePressed" ? 1 : 0,
           clickCount: 1,
         });
   }
@@ -255,8 +258,11 @@ export async function verifyTrainingRepertoire({
     );
     request.catch(() => {});
     try {
-      await sleep(400);
-      assert.ok((await invoke(socket, "get_engine_logs", { engine, tab })).length > 5);
+      await until(
+        async () => (await invoke(socket, "get_engine_logs", { engine, tab })).length > 5,
+        "running Stockfish analysis",
+      );
+
       await profileNavigation("large, Explorer open, Stockfish");
     } finally {
       await invoke(socket, "kill_engines", { tab });

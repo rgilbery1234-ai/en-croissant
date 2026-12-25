@@ -38,3 +38,24 @@ it("uses Simplified with an existing Explorer profile and keeps saved entries in
     expect(localStorage.getItem("repertoire-explorer-v1")).toBe(JSON.stringify(profile));
     unsubscribe();
 });
+
+it("preserves pre-existing bookmark order and identities when pin visibility changes", async () => {
+    const file = "French.pgn";
+    const bookmarks = [
+        { chapter: 0, id: "branch" },
+        { chapter: 3, id: "line" },
+    ];
+    const profile = { [file]: { bookmarks, names: {}, recent: [], expanded: {} } };
+    localStorage.setItem("repertoire-explorer-v1", JSON.stringify(profile));
+    const { explorerPreferences } = await import("./preferences");
+    const store = createStore();
+    expect(store.get(explorerPreferences)[file].pinnedCollapsed).toBeUndefined();
+    store.set(explorerPreferences, { [file]: { ...profile[file], pinnedCollapsed: true } });
+
+    vi.resetModules();
+    const fresh = await import("./preferences");
+    expect(createStore().get(fresh.explorerPreferences)[file]).toEqual({
+        ...profile[file],
+        pinnedCollapsed: true,
+    });
+});

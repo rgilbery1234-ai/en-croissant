@@ -28,9 +28,11 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Set up Stockfish for navigation profiling
         run: |
-          curl.exe -fsSL --retry 3 -o stockfish.zip https://github.com/official-stockfish/Stockfish/releases/download/sf_17.1/stockfish-windows-x86-64-sse41-popcnt.zip
-          Expand-Archive stockfish.zip
-          $engine = Get-ChildItem stockfish -Recurse -File -Filter '*.exe' | Select-Object -First 1
+          $stockfish = Join-Path $env:RUNNER_TEMP "stockfish"
+          $zip = "$stockfish.zip"
+          curl.exe -fsSL --retry 3 -o $zip https://github.com/official-stockfish/Stockfish/releases/download/sf_17.1/stockfish-windows-x86-64-sse41-popcnt.zip
+          Expand-Archive $zip $stockfish
+          $engine = Get-ChildItem $stockfish -Recurse -File -Filter '*.exe' | Select-Object -First 1
           if (-not $engine) { throw 'Stockfish executable missing.' }
           "CHESSORA_TEST_STOCKFISH=$($engine.FullName)" >> $env:GITHUB_ENV
       - name: Install and check the public Stable baseline on the runner
@@ -70,9 +72,11 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Set up Stockfish for navigation profiling
         run: |
-          curl.exe -fsSL --retry 3 -o stockfish.zip https://github.com/official-stockfish/Stockfish/releases/download/sf_17.1/stockfish-windows-x86-64-sse41-popcnt.zip
-          Expand-Archive stockfish.zip
-          $engine = Get-ChildItem stockfish -Recurse -File -Filter '*.exe' | Select-Object -First 1
+          $stockfish = Join-Path $env:RUNNER_TEMP "stockfish"
+          $zip = "$stockfish.zip"
+          curl.exe -fsSL --retry 3 -o $zip https://github.com/official-stockfish/Stockfish/releases/download/sf_17.1/stockfish-windows-x86-64-sse41-popcnt.zip
+          Expand-Archive $zip $stockfish
+          $engine = Get-ChildItem $stockfish -Recurse -File -Filter '*.exe' | Select-Object -First 1
           if (-not $engine) { throw 'Stockfish executable missing.' }
           "CHESSORA_TEST_STOCKFISH=$($engine.FullName)" >> $env:GITHUB_ENV
       - run: pnpm lint:ci
