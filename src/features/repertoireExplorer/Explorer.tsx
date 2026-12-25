@@ -545,9 +545,9 @@ export default function Explorer({
     getScrollElement: () => viewport.current,
     estimateSize: (i) =>
       pinnedDetails.has(rows[i])
-        ? 44
+        ? 46
         : training && hierarchyMode !== "detailed" && !searching
-          ? 30
+          ? 32
           : 56,
     getItemKey: (i) => displayKey(rows[i]),
     overscan: 8,

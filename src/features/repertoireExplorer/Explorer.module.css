@@ -61,7 +61,7 @@
 
 .explorer[data-training-explorer] {
   background: transparent;
-  height: min(12.5rem, 48cqh);
+  height: min(13rem, 50cqh);
   min-height: 106px;
 }
 
@@ -70,8 +70,8 @@
 }
 
 .explorer[data-training-explorer]:not([data-detailed]) .row {
-  min-height: 29px;
-  padding-block: 1px;
+  min-height: 32px;
+  padding-block: 2px;
 }
 
 .explorer[data-training-explorer] .row[data-pinned]:not([data-current], [data-scope]) {
@@ -85,7 +85,8 @@
 }
 
 .explorer[data-training-explorer] .row[data-scope] {
-  box-shadow: inset 2px 0 var(--mantine-primary-color-filled);
+  background: color-mix(in srgb, var(--mantine-primary-color-filled) 10%, transparent);
+  box-shadow: inset 2px 0 var(--mantine-primary-color-light-color);
 }
 
 .explorer[data-training-explorer] .study {
@@ -94,4 +95,26 @@
 
 .shortcuts:empty {
   display: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .explorer[data-training-explorer] {
+    animation: reveal-explorer 120ms ease-out;
+  }
+
+  .row,
+  .study {
+    transition:
+      background-color 100ms ease-out,
+      box-shadow 100ms ease-out;
+  }
+}
+
+@keyframes reveal-explorer {
+  from {
+    opacity: 0.65;
+  }
+  to {
+    opacity: 1;
+  }
 }

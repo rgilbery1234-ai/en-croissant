@@ -35,6 +35,10 @@ export async function verifyTrainingRepertoire({
 }) {
   const candidate = report.version === "0.16.12";
   const uiOnly = process.env.CHESSORA_TRAINING_UI_ONLY === "1";
+  const practiceSource = uiOnly
+    ? '[Event "French line practice"]\n[Start "[0,0,0,0]"]\n\n1. e4 e6 2. d4 d5 3. Nc3 Bb4 (3... Nf6 4. Bg5) 4. e5 {Saved note [%cal Ge4e5]} *\n'
+    : drill;
+  const sessionBounds = new Map();
   const button = (name) => clickText(controls, name);
   const view = (name) => clickText("#topRight label", name);
   const phase = (name) =>
@@ -99,6 +103,37 @@ export async function verifyTrainingRepertoire({
           });
           assert.equal(visibility, true, `Start and All are visible at ${width}×${height}`);
           await sleep(100);
+        }
+        if (["active", "retry", "rating", "progress"].includes(name)) {
+          const boxes = await js(() => {
+            const panel = document.querySelector("[data-line-phase]");
+            const stop = [...panel.querySelectorAll("button")].find(
+              (button) => button.textContent === "Stop practice",
+            );
+            const actions = panel.querySelector("[data-line-actions]");
+            const progress = panel.querySelector('[aria-label="Line session progress"]');
+            const clip = panel.closest('[role="tabpanel"]').getBoundingClientRect();
+            const visible = (el) => {
+              const bounds = el.getBoundingClientRect();
+              return bounds.top >= clip.top && bounds.bottom <= clip.bottom;
+            };
+            return {
+              visible: [stop, actions, progress].every(visible),
+              positions: [stop, actions, progress].map((el) => el.getBoundingClientRect().top),
+              boardRetained: window.sessionBoard === document.querySelector("#left cg-board"),
+            };
+          });
+          assert.ok(boxes.visible, `Session controls fit at ${width}×${height} during ${name}`);
+          assert.ok(boxes.boardRetained, "The chessboard instance survived the session transition");
+          const previous = sessionBounds.get(width);
+          if (previous)
+            boxes.positions.forEach((top, i) =>
+              assert.ok(
+                Math.abs(top - previous[i]) <= 2,
+                `Session control ${i} moved at ${width}×${height} during ${name}`,
+              ),
+            );
+          else sessionBounds.set(width, boxes.positions);
         }
         const shot = await webViewCommand(socket, "Page.captureScreenshot");
         writeFileSync(
@@ -218,7 +253,7 @@ export async function verifyTrainingRepertoire({
     );
   }
 
-  const small = await openRepertoire(documents, "Practice verification", drill);
+  const small = await openRepertoire(documents, "Practice verification", practiceSource);
   let classic;
   if (!uiOnly) {
     report.navigation = {};
@@ -295,13 +330,18 @@ export async function verifyTrainingRepertoire({
     await button("Line options");
   }
   if (!uiOnly) await capture("05-options", 960, 850);
-  await js(() => {
+  await js((marked) => {
     const select = [...document.querySelectorAll("select")].find((node) =>
       [...node.options].some((o) => o.value === "sequential"),
     );
     select.value = "sequential";
     select.dispatchEvent(new Event("change", { bubbles: true }));
-  });
+    if (marked) {
+      const start = document.querySelector('[aria-label="Start lines from"]');
+      start.value = "marked";
+      start.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+  }, uiOnly);
   await button(candidate ? "Options" : "Line options");
   if (candidate) {
     await expand();
@@ -314,25 +354,58 @@ export async function verifyTrainingRepertoire({
   await phase("user");
   assert.equal(await js(() => !!document.querySelector("[data-training-explorer]")), false);
   if (uiOnly) {
+    await boardAt(pieces(fen("e4 e6 d4 d5")));
+    await wait(
+      () => document.querySelector("[data-line-opening]")?.textContent.includes("French Defense"),
+      "established French opening",
+    );
+    const opening = await js(() => document.querySelector("[data-line-opening]").innerText);
+    assert.doesNotMatch(opening, /Winawer/);
+    assert.equal(await js(() => document.querySelectorAll("[data-played-moves] li").length), 0);
     const text = await js(() => document.querySelector("[data-line-phase]").innerText);
     assert.doesNotMatch(text, /Accuracy|Streak|(?:Correct|Incorrect)\s+\d/);
-    await capturePolish("active");
-  } else await capture("06-active", 960, 850);
+    await js(() => {
+      window.sessionBoard = document.querySelector("#left cg-board");
+    });
+  } else {
+    await capture("06-active", 960, 850);
+  }
+
   await move("a2", "a3");
   await phase("failed");
-  if (!uiOnly) await capture("07-incorrect", 960, 850);
+  if (uiOnly) await capturePolish("retry");
+  else await capture("07-incorrect", 960, 850);
   await button("Retry line");
   await phase("user");
-  await boardAt(rootPlacement);
-  await move("e2", "e4");
-  await boardAt(pieces(fen("e4 e5")));
+  await boardAt(uiOnly ? pieces(fen("e4 e6 d4 d5")) : rootPlacement);
+  await move(uiOnly ? "b1" : "e2", uiOnly ? "c3" : "e4");
+  await boardAt(pieces(fen(uiOnly ? "e4 e6 d4 d5 Nc3 Bb4" : "e4 e5")));
   await phase("user");
+  if (uiOnly) {
+    await wait(
+      () =>
+        document.querySelector("[data-line-opening]")?.textContent.includes("Winawer Variation"),
+      "Winawer identified after Bb4",
+    );
+    const moves = await js(() => document.querySelector("[data-played-moves] li").textContent);
+    assert.equal(moves, "3.Nc3Bb4");
+    await capturePolish("active");
+  }
   const lineStarted = performance.now();
-  await move("g1", "f3");
+  await move(uiOnly ? "e4" : "g1", uiOnly ? "e5" : "f3");
   await phase("rate");
   report.lineRatingMsIncludingDriver = Math.round(performance.now() - lineStarted);
-  if (!uiOnly) await capture("08-rating", 960, 850);
+  if (uiOnly) await capturePolish("rating");
+  else await capture("08-rating", 960, 850);
   await button("Good");
+  if (uiOnly) {
+    await wait(() => {
+      const text = document.querySelector("[data-line-phase]")?.innerText;
+      return text?.includes("Line 2 of 2") && text.includes("1 / 2 · 50%");
+    }, "next line and updated session progress");
+    await capturePolish("progress");
+    await button("Stop practice");
+  }
   await wait(() => !document.querySelector("[data-line-phase]"), "line review committed");
   const lines = await lineSnapshot(js);
   assert.equal(lines.reviews.length, 2);
@@ -506,9 +579,16 @@ export async function verifyTrainingRepertoire({
     await capture("04-pinned-compact", 960, 850);
   }
   assert.equal(readFileSync(saved.path, "utf8"), french);
-  assert.equal(readFileSync(small.path, "utf8"), drill);
+  assert.equal(readFileSync(small.path, "utf8"), practiceSource);
   assert.deepEqual(await lineSnapshot(js), lines);
-  if (uiOnly) return;
+  if (uiOnly) {
+    report.sessionPresentation = {
+      openingAfterPlayedMoves: true,
+      stableControls: true,
+      reviewCount: lines.reviews.length,
+    };
+    return;
+  }
   writeFileSync(
     join(work, "refinement-persistence.json"),
     JSON.stringify({

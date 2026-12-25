@@ -4,24 +4,125 @@
   overflow-y: auto;
 }
 
-/* Keep the prompt and ratings in reach when the user shortens the practice pane. */
-@container line-panel (height < 395px) {
-  .session .summary {
-    display: none;
-  }
-  .session,
-  .session .controls,
-  .session .rating {
-    gap: 4px;
-  }
-  .session .question {
-    padding: 4px;
-  }
+.session {
+  min-block-size: max(0px, calc(100cqh - 2 * var(--mantine-spacing-sm)));
+  min-inline-size: 0;
+  display: grid;
+  grid-template-rows: auto auto 1fr auto;
+  gap: 8px;
+}
+
+.sessionHeader {
+  min-block-size: 27px;
+}
+
+.opening {
+  min-block-size: 39px;
+  min-inline-size: 0;
+}
+
+.sessionBody {
+  align-self: center;
+  min-inline-size: 0;
+  display: grid;
+  grid-template-rows: minmax(62px, auto) minmax(72px, auto);
+  text-align: center;
+}
+
+.promptTitle {
+  margin: 0 0 4px;
+  font-size: var(--mantine-font-size-lg);
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.sessionActions {
+  min-inline-size: 0;
+  display: grid;
+  place-items: start center;
+}
+
+.sessionProgress {
+  padding-block-start: 7px;
+  border-block-start: 1px solid var(--mantine-color-default-border);
+}
+
+.session .rating {
+  gap: 5px;
+}
+
+.startCount,
+.sessionProgress {
+  font-variant-numeric: tabular-nums;
+}
+
+.startCount {
+  opacity: 0.85;
 }
 
 @container line-panel (height < 255px) {
+  .session {
+    gap: 4px;
+  }
+
+  .sessionBody {
+    grid-template-rows: minmax(51px, auto) minmax(48px, auto);
+  }
+
   .session .ratingHint {
     display: none;
+  }
+}
+
+.playedPane {
+  min-block-size: 0;
+  overflow-y: auto;
+}
+
+.playedHeading {
+  padding: 10px 13px 8px;
+  border-block-end: 1px solid var(--mantine-color-default-border);
+}
+
+.playedList {
+  margin: 5px 0;
+  padding: 0;
+  list-style: none;
+}
+
+.playedList li {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 3px 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.playedList li > :first-child {
+  min-inline-size: 2.1em;
+  text-align: end;
+}
+
+.playedList li[data-last] {
+  font-weight: 600;
+}
+
+.playedEmpty {
+  padding: 10px 13px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .promptTitle {
+    animation: prompt-in 110ms ease-out;
+  }
+}
+
+@keyframes prompt-in {
+  from {
+    opacity: 0.7;
+  }
+  to {
+    opacity: 1;
   }
 }
 

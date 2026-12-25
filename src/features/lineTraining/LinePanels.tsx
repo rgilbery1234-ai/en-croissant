@@ -16,9 +16,10 @@ import {
   Text,
   UnstyledButton,
 } from "@mantine/core";
-import { IconBook, IconRoute, IconSettings } from "@tabler/icons-react";
+import { IconBook, IconBulb, IconRoute, IconSettings } from "@tabler/icons-react";
 import {
   lazy,
+  memo,
   Suspense,
   type ReactNode,
   useEffect,
@@ -29,14 +30,16 @@ import {
 } from "react";
 import classes from "./LinePanels.module.css";
 import { type Line, lineText, type Settings, status } from "./lines";
+import { playedMoveRows } from "./presentation";
 import { loadLogs, type Review } from "./storage";
 import type { LineTraining } from "./useLineTraining";
 
 const LineScope = lazy(() => import("./LineScope"));
+const LineOpening = lazy(() => import("./LineOpening"));
 
 type Props = { trainer: LineTraining };
 function LineStats({ trainer }: Props) {
-  const { stats, session, lines } = trainer;
+  const { stats, lines } = trainer;
   const completed = stats.Due + stats.Practiced;
   const progress = lines.length ? Math.round((100 * completed) / lines.length) : 0;
   return (
@@ -49,19 +52,17 @@ function LineStats({ trainer }: Props) {
           {completed} / {lines.length} · {progress}%
         </Text>
       </Group>
-      <Progress size="sm" value={progress} />
-      {!session && (
-        <SimpleGrid cols={3} spacing="xs" className={classes.progressCounts}>
-          {(["Practiced", "Due", "Unseen"] as const).map((label) => (
-            <Text key={label} component="div" size="xs" c="dimmed">
-              {label}
-              <Text component="div" size="sm" c="bright" fw={600}>
-                {stats[label]}
-              </Text>
+      <Progress size={7} value={progress} aria-label="Line deck progress" />
+      <SimpleGrid cols={3} spacing="xs" className={classes.progressCounts}>
+        {(["Practiced", "Due", "Unseen"] as const).map((label) => (
+          <Text key={label} component="div" size="xs" c="dimmed">
+            {label}
+            <Text component="div" size="sm" c="bright" fw={600}>
+              {stats[label]}
             </Text>
-          ))}
-        </SimpleGrid>
-      )}
+          </Text>
+        ))}
+      </SimpleGrid>
     </Stack>
   );
 }
@@ -255,7 +256,7 @@ export function LineStart({
       {error && <Alert color="red">{error}</Alert>}
       <Group className={classes.startRow} gap="xs" wrap="nowrap">
         <Button
-          variant="light"
+          variant="filled"
           flex={1}
           size="sm"
           leftSection={<IconRoute size={18} />}
@@ -263,9 +264,9 @@ export function LineStart({
           disabled={!deck || !due}
           onClick={() => trainer.start(false)}
           rightSection={
-            <Badge variant="white" size="sm">
+            <Text component="span" size="xs" fw={500} className={classes.startCount}>
               {due}
-            </Badge>
+            </Text>
           }
         >
           Start Line Practice
@@ -310,100 +311,184 @@ export function LineSession({ trainer, children }: Props & { children: ReactNode
   const mistake = run.feedback ?? run.mistakes.at(-1);
   const failed = run.phase === "failed";
   const number = session.number;
+  const completed = number - 1;
+  const progress = Math.round((100 * completed) / session.total);
+  const title = error
+    ? "Review could not be saved"
+    : failed
+      ? run.ply === run.line.path.length
+        ? "Completed with help"
+        : "Line failed"
+      : run.phase === "rate"
+        ? "Line complete"
+        : run.phase === "opponent"
+          ? "Opponent to move"
+          : run.feedback
+            ? "Try again"
+            : "Your move";
+  const detail =
+    (failed || run.feedback) && mistake
+      ? `Expected ${mistake.expected}, you played ${mistake.played}.`
+      : run.hint || (run.phase === "user" ? "Find the continuation on the board." : undefined);
   const panel = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const container = panel.current?.closest('[role="tabpanel"]');
     if (container) container.scrollTop = 0;
   }, []);
   return (
-    <Stack ref={panel} gap="sm" className={classes.session} data-line-phase={run.phase}>
-      <Paper p="xs" className={classes.question}>
-        <Stack align="center" gap="xs" className={classes.controls}>
-          <Group w="100%" justify="space-between" wrap="nowrap">
-            <Text size="xs" c="dimmed">
-              Line {number} of {session.total}
-            </Text>
-            <Button
-              size="compact-sm"
-              variant="subtle"
-              color="red"
-              onClick={trainer.stop}
-              disabled={!!pending && !error}
-            >
-              Stop
-            </Button>
-          </Group>
-          {failed && (
-            <Text fw={600} c="red">
-              {run.ply === run.line.path.length ? "Completed with help" : "Line failed"}
-              {!pending && " · Rated Again"}
-            </Text>
-          )}
-          {(failed || run.feedback) && mistake && (
-            <Text c="red" size="sm">
-              Expected {mistake.expected}, you played {mistake.played}
-            </Text>
-          )}
-          {run.phase === "opponent" && <Text size="sm">Opponent to move…</Text>}
-          {run.phase === "user" && (
-            <>
-              <Text size="sm">{run.feedback ? "Try again" : "Make your move on the board"}</Text>
-              {run.hint && (
-                <Text c="yellow" fw={600}>
-                  {run.hint}
-                </Text>
-              )}
-              {(run.assisted || run.mistakes.length > 0) && (
-                <Text size="xs" c="dimmed">
-                  This attempt will be rated Again.
-                </Text>
-              )}
-            </>
-          )}
+    <div ref={panel} className={classes.session} data-line-phase={run.phase}>
+      <Group justify="space-between" wrap="nowrap" className={classes.sessionHeader}>
+        <Text size="xs" c="dimmed">
+          Line {number} of {session.total}
+        </Text>
+        <Button
+          size="compact-sm"
+          variant="subtle"
+          color="red"
+          onClick={trainer.stop}
+          disabled={!!pending && !error}
+        >
+          Stop practice
+        </Button>
+      </Group>
+
+      <Suspense
+        fallback={
+          <Text className={classes.opening} fw={600} size="sm">
+            Line practice
+          </Text>
+        }
+      >
+        <LineOpening positions={run.line.nodes} ply={run.ply} />
+      </Suspense>
+
+      <div className={classes.sessionBody}>
+        <div className={classes.prompt} role="status">
+          <Text
+            key={title}
+            component="h3"
+            className={classes.promptTitle}
+            c={failed || error ? "red" : undefined}
+          >
+            {title}
+          </Text>
+          <Text size="sm" c="dimmed">
+            {pending ? "Saving review…" : error || detail || (failed ? "Rated Again" : undefined)}
+          </Text>
+          {!pending &&
+            !error &&
+            ((failed && detail) ||
+              (run.phase === "user" && (run.assisted || run.mistakes.length > 0))) && (
+              <Text size="xs" c="dimmed">
+                {failed ? "Rated Again" : "This attempt will be rated Again."}
+              </Text>
+            )}
+        </div>
+
+        <div className={classes.sessionActions} data-line-actions>
           {error ? (
-            <Alert color="red">
-              Could not save this review. {error}{" "}
-              <Button size="compact-xs" onClick={trainer.retrySave}>
-                Retry save
-              </Button>
-            </Alert>
-          ) : pending ? (
-            <Text size="xs">Saving review…</Text>
-          ) : (
+            <Button size="compact-sm" variant="light" onClick={trainer.retrySave}>
+              Retry save
+            </Button>
+          ) : pending ? null : run.phase === "rate" ? (
             children
+          ) : failed ? (
+            <Group gap="xs" justify="center">
+              <Button variant="default" size="compact-md" onClick={trainer.retry}>
+                Retry line
+              </Button>
+              <Button variant="light" size="compact-md" onClick={trainer.next}>
+                {session.remaining.length && number < session.total ? "Next line" : "Finish"}
+              </Button>
+            </Group>
+          ) : (
+            <Group gap="xs" justify="center">
+              <Button
+                variant="default"
+                size="compact-md"
+                leftSection={<IconBulb size={15} />}
+                disabled={run.phase !== "user"}
+                onClick={() => trainer.hint(false)}
+              >
+                Tip
+              </Button>
+              <Button
+                variant="light"
+                size="compact-md"
+                disabled={run.phase !== "user"}
+                onClick={() => trainer.hint(true)}
+              >
+                Solution
+              </Button>
+            </Group>
           )}
-          <Group gap="xs" justify="center">
-            {run.phase === "user" && (
-              <>
-                <Button variant="light" size="compact-sm" onClick={() => trainer.hint(false)}>
-                  Tip
-                </Button>
-                <Button variant="light" size="compact-sm" onClick={() => trainer.hint(true)}>
-                  Solution
-                </Button>
-              </>
-            )}
-            {failed && !pending && (
-              <>
-                <Button variant="light" size="compact-xs" onClick={trainer.retry}>
-                  Retry line
-                </Button>
-                <Button variant="light" size="compact-xs" onClick={trainer.next}>
-                  {session.remaining.length && number < session.total ? "Next line" : "Finish"}
-                </Button>
-              </>
-            )}
-          </Group>
-        </Stack>
-      </Paper>
-      <LineStats trainer={trainer} />
-    </Stack>
+        </div>
+      </div>
+
+      <Stack gap={5} className={classes.sessionProgress}>
+        <Group justify="space-between" wrap="nowrap">
+          <Text size="xs" fw={500}>
+            Session progress
+          </Text>
+          <Text size="xs" c="dimmed">
+            {completed} / {session.total} · {progress}%
+          </Text>
+        </Group>
+        <Progress size={7} value={progress} aria-label="Line session progress" />
+      </Stack>
+    </div>
   );
 }
 
+const PlayedMoves = memo(function PlayedMoves({ line, ply }: { line: Line; ply: number }) {
+  const rows = playedMoveRows(line.nodes, line.start, ply);
+  return (
+    <Paper withBorder flex={1} className={classes.playedPane} data-played-moves>
+      <Text size="sm" fw={600} className={classes.playedHeading}>
+        Moves played
+      </Text>
+      {rows.length ? (
+        <ol className={classes.playedList} aria-label="Moves played in this attempt">
+          {rows.map(({ number, white, black }, index) => (
+            <li key={number} data-last={index === rows.length - 1 || undefined}>
+              <Text component="span" size="xs" c="dimmed">
+                {number}
+                {white ? "." : "…"}
+              </Text>
+              {white && (
+                <Text component="span" size="sm">
+                  {white}
+                </Text>
+              )}
+              {black && (
+                <Text component="span" size="sm">
+                  {black}
+                </Text>
+              )}
+            </li>
+          ))}
+        </ol>
+      ) : (
+        <Text size="xs" c="dimmed" className={classes.playedEmpty}>
+          Moves will appear as you play.
+        </Text>
+      )}
+    </Paper>
+  );
+});
+
 export function LineNotation({ trainer, openExplorer }: Props & { openExplorer?: () => void }) {
+  const run = trainer.session?.run;
+  return run ? (
+    <PlayedMoves line={run.line} ply={run.ply} />
+  ) : (
+    <SavedLineNotation trainer={trainer} openExplorer={openExplorer} />
+  );
+}
+
+function SavedLineNotation({ trainer, openExplorer }: Props & { openExplorer?: () => void }) {
   const [page, setPage] = useState(1);
-  const { session, listed } = trainer;
+  const { listed } = trainer;
   const { lines, alternativesById } = useMemo(() => {
     const alternativesById = new Map(
       trainer.groups
@@ -416,17 +501,6 @@ export function LineNotation({ trainer, openExplorer }: Props & { openExplorer?:
   const automatic = useMemo(() => new Set(trainer.lines.map((line) => line.id)), [trainer.lines]);
   const max = Math.max(1, Math.ceil(lines.length / 25));
   const current = Math.min(max, page);
-  if (session) {
-    const { run } = session;
-    return (
-      <Paper withBorder p="md" flex={1} style={{ overflowY: "auto" }}>
-        <Text size="xs" c="dimmed" mb="sm">
-          Moves played
-        </Text>
-        <Text>{lineText(run.line, run.ply, run.line.start) || "—"}</Text>
-      </Paper>
-    );
-  }
   return (
     <Paper withBorder flex={1} style={{ overflow: "hidden" }} data-line-viewer>
       <Stack h="100%" gap={4}>

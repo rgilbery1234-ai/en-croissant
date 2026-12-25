@@ -345,7 +345,7 @@ function PracticePanel({
                       3: line.ratings[3].card.due,
                       4: line.ratings[4].card.due,
                     }}
-                    timeTaken={+line.ratings[1].log.review - line.since}
+                    lineSession
                   />
                 )}
               </LineSession>
@@ -770,11 +770,13 @@ function QualityRatingPanel({
   card,
   timeTaken,
   times,
+  lineSession,
 }: {
   onRate: (grade: 1 | 2 | 3 | 4) => void;
   card?: import("ts-fsrs").Card;
   timeTaken?: number;
   times?: ReturnType<typeof getNextReviewTimes>;
+  lineSession?: boolean;
 }) {
   const { t } = useTranslation();
   const reviewTimes = times ?? (card ? getNextReviewTimes(card) : null);
@@ -782,19 +784,21 @@ function QualityRatingPanel({
   return (
     <Paper p={times ? 0 : "sm"} withBorder={!times} w="100%">
       <Stack className={lineClasses.rating} gap="sm" align="center">
-        <Group gap="xs">
-          <ThemeIcon size="md" color="green" variant="light" radius="xl">
-            <IconCheck size={16} />
-          </ThemeIcon>
-          <Text fw={500} c="green">
-            {t("Board.Practice.Correct")}
-          </Text>
-          {timeTaken !== undefined && (
-            <Text fz="xs" c="dimmed">
-              ({(timeTaken / 1000).toFixed(1)}s)
+        {!lineSession && (
+          <Group gap="xs">
+            <ThemeIcon size="md" color="green" variant="light" radius="xl">
+              <IconCheck size={16} />
+            </ThemeIcon>
+            <Text fw={500} c="green">
+              {t("Board.Practice.Correct")}
             </Text>
-          )}
-        </Group>
+            {timeTaken !== undefined && (
+              <Text fz="xs" c="dimmed">
+                ({(timeTaken / 1000).toFixed(1)}s)
+              </Text>
+            )}
+          </Group>
+        )}
         <Text fz="sm" c="dimmed" className={lineClasses.ratingHint}>
           {t("Board.Practice.HowDifficult")}
         </Text>
