@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { TreeStateContext } from "@/components/common/TreeStateContext";
 import { createTreeStore, type TreeStore } from "@/state/store/tree";
 import { playSound } from "@/utils/sound";
-import { loadCheckpoint, loadDeck, saveCheckpoint, saveReview } from "./storage";
+import { loadCheckpoint, loadDeck, saveReview } from "./storage";
 import { useLineTraining, type LineTraining } from "./useLineTraining";
 
 vi.mock("@/utils/sound", () => ({ playSound: vi.fn() }));

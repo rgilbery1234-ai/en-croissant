@@ -260,7 +260,7 @@ export function LineStart({
                 : "No starting position is marked. Mark a position or choose another starting point."}
         </Text>
       )}
-      <LineStats trainer={trainer} />
+      {deck && <LineStats trainer={trainer} />}
       {error && <Alert color="red">{error}</Alert>}
       {trainer.checkpoint ? (
         <Stack gap={5} py={4}>

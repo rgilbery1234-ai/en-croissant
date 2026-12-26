@@ -182,8 +182,11 @@ export function useLineTraining(enabled: boolean, file: string, chapter: number)
         showViewer(false);
     }
     const rawLines = useMemo(
-        () => (catalog ? collectLines(catalog, side, anchor, "practice", selectedBranch) : []),
-        [catalog, side, anchor, selectedBranch],
+        () =>
+            catalog && (settings.start !== "marked" || marked)
+                ? collectLines(catalog, side, anchor, "practice", selectedBranch)
+                : [],
+        [catalog, side, anchor, selectedBranch, settings.start, marked],
     );
     const repertoireLines = useMemo(
         () =>
@@ -573,11 +576,14 @@ export function useLineTraining(enabled: boolean, file: string, chapter: number)
                 : [];
         const matchesId =
             branchScope && catalog && selectedBranch
-                ? branchResetMatcher(catalog, selectedBranch, side, merge, [
-                      ...(deck?.keys() ?? []),
-                      ...known.map((line) => line.id),
-                      ...rawLines.map((line) => line.id),
-                  ])
+                ? branchResetMatcher(
+                      catalog,
+                      selectedBranch,
+                      side,
+                      merge,
+                      [...(deck?.keys() ?? []), ...rawLines.map((line) => line.id)],
+                      known,
+                  )
                 : undefined;
         const matches = (_scope: string, id: string) => !matchesId || matchesId(id);
         return { count: await countResetLines(file, branchScope, matches), branchScope, matches };

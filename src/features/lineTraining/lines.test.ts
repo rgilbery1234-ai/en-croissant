@@ -246,6 +246,19 @@ describe("transposed line training", () => {
         expect(ids.filter(merged)).toEqual([first.id, second.id]);
         expect(ids.filter(independent)).toEqual([first.id]);
         expect(merged(other.id)).toBe(false);
+        const partial = collectLines(tree, "white", [0]);
+        const external = partial.find(
+            (line) => line.path[1] !== branch[1] && line.path[1] === second.path[1],
+        )!;
+        const fromAnotherStart = branchResetMatcher(
+            tree,
+            branch,
+            "white",
+            true,
+            [external.id],
+            [first],
+        );
+        expect(fromAnotherStart(external.id)).toBe(true);
     });
 
     it("keeps different trainee decisions and requires a shared playable continuation", () => {
