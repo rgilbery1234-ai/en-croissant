@@ -582,7 +582,7 @@ function closeChessora(pid) {
 
 try {
   await verify();
-  if (trainingRepertoire || refinement || report.version === "0.16.9")
+  if (trainingRepertoire || refinement || process.env.CHESSORA_TRAINING_RELIABILITY === "1" || report.version === "0.16.9")
     closeChessora(report.hardware.pid);
 } catch (error) {
   report.error = error.stack;
