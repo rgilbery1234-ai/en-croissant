@@ -40,9 +40,11 @@ import {
     countResetLines,
     deckKey,
     loadCheckpoint,
+    loadLinePreferences,
     loadDeck,
     resetLineProgress,
     saveCheckpoint,
+    saveLinePreference,
     saveReview,
     type Review,
 } from "./storage";
@@ -107,7 +109,7 @@ export type LineBoard = NonNullable<LineTraining["board"]>;
 
 export function useLineTraining(enabled: boolean, file: string, chapter: number) {
     const store = useContext(TreeStateContext)!;
-    const [settings, setSettings] = useAtom(linePreferences);
+    const [settings, setStoredSettings] = useAtom(linePreferences);
     const repertoire = useStore(store, (s) => (enabled ? indexRepertoire(s.root) : null));
     const side = useStore(store, (s) => s.headers.orientation ?? "white");
     const scope = deckKey(file, chapter, side);
@@ -159,6 +161,29 @@ export function useLineTraining(enabled: boolean, file: string, chapter: number)
         }
         return path;
     }, [branch, branchRoot]);
+    function setSettings(change: Settings | ((previous: Settings) => Settings)) {
+        setStoredSettings((previous) => {
+            const next = typeof change === "function" ? change(previous) : change;
+            void saveLinePreference({ id: "settings", value: next }).catch(() => {
+                setError("Could not save line options. Try again.");
+            });
+            return next;
+        });
+    }
+    function applyBranch(moves: string[]) {
+        setScopes((previous) => {
+            const next = { ...previous };
+            if (moves.length) next[scope] = moves;
+            else delete next[scope];
+            return next;
+        });
+    }
+    function saveBranch(moves: string[]) {
+        applyBranch(moves);
+        void saveLinePreference({ id: scope, value: moves }).catch(() => {
+            setError("Could not save the training scope. Try again.");
+        });
+    }
     function selectStartingPoint(start: typeof settings.start) {
         if (start === "current") setCurrentStart({ scope, path: store.getState().position });
         setSettings((previous) => ({ ...previous, start }));
@@ -172,12 +197,7 @@ export function useLineTraining(enabled: boolean, file: string, chapter: number)
             moves.push(child.san);
             node = child;
         }
-        setScopes((previous) => {
-            const next = { ...previous };
-            if (moves.length) next[scope] = moves;
-            else delete next[scope];
-            return next;
-        });
+        saveBranch(moves);
         if (navigate) store.getState().goToMove(path);
         showViewer(false);
     }
@@ -265,9 +285,19 @@ export function useLineTraining(enabled: boolean, file: string, chapter: number)
         let cancelled = false;
         setLoaded(undefined);
         setError("");
-        Promise.all([loadDeck(scope), loadCheckpoint(scope)]).then(
-            ([cards, checkpoint]) => {
+        Promise.all([loadDeck(scope), loadCheckpoint(scope), loadLinePreferences(scope)]).then(
+            ([cards, checkpoint, preferences]) => {
                 if (!cancelled) {
+                    if (preferences.settings) setStoredSettings(preferences.settings);
+                    if (preferences.branch) {
+                        const moves = preferences.branch;
+                        setScopes((previous) => {
+                            const updated = { ...previous };
+                            if (moves.length) updated[scope] = moves;
+                            else delete updated[scope];
+                            return updated;
+                        });
+                    }
                     setLoaded({ scope, cards });
                     setSaved({ scope, checkpoint });
                     setNow(Date.now());
@@ -284,7 +314,7 @@ export function useLineTraining(enabled: boolean, file: string, chapter: number)
             cancelled = true;
             clearInterval(timer);
         };
-    }, [scope, enabled]);
+    }, [scope, enabled, setStoredSettings, setScopes]);
 
     function pick(pool: Line[], config: Settings, ids = scheduleIds, cards = progressDeck) {
         const line = chooseLine(pool, side, config.method, cards, weights);
@@ -510,12 +540,7 @@ export function useLineTraining(enabled: boolean, file: string, chapter: number)
                 JSON.stringify(startPath) !== JSON.stringify(marked ? configuredMark : beginning)
             )
                 throw new Error();
-            setScopes((old) => {
-                const next = { ...old };
-                if (checkpoint.branch?.length) next[scope] = checkpoint.branch;
-                else delete next[scope];
-                return next;
-            });
+            saveBranch(checkpoint.branch ?? []);
             if (checkpoint.settings.start === "current")
                 setCurrentStart({ scope, path: startPath });
             setSettings(checkpoint.settings);

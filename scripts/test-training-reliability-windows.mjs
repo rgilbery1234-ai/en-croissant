@@ -112,7 +112,10 @@ export async function verifyTrainingReliability({
     return;
   }
 
-  assert.equal((await prefs()).start, "marked");
+  await wait(
+    () => JSON.parse(localStorage.getItem("line-practice-settings-v1"))?.start === "marked",
+    "restored marked preference",
+  );
   assert.deepEqual(
     await state(),
     JSON.parse(readFileSync(join(work, "reliability-before.json"), "utf8")),

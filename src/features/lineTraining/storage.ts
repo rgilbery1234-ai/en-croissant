@@ -231,3 +231,33 @@ export function saveCheckpoint(scope: string, checkpoint: Checkpoint | null) {
         done(undefined);
     });
 }
+
+type LinePreference = import("./lines").Settings;
+const linePreferencesScope = "line-preferences-v1";
+type PreferenceRow =
+    | { scope: typeof linePreferencesScope; id: "settings"; value: LinePreference }
+    | { scope: typeof linePreferencesScope; id: string; value: string[] };
+
+export function saveLinePreference(
+    row: Omit<Extract<PreferenceRow, { id: "settings" }>, "scope">,
+): Promise<void>;
+export function saveLinePreference(row: { id: string; value: string[] }): Promise<void>;
+export function saveLinePreference(row: { id: string; value: LinePreference | string[] }) {
+    return editLineProgress<void>((cards, _reviews, done) => {
+        cards.put({ scope: linePreferencesScope, ...row });
+        done(undefined);
+    });
+}
+
+export async function loadLinePreferences(scope: string) {
+    const db = await open();
+    return new Promise<{ settings?: LinePreference; branch?: string[] }>((resolve, reject) => {
+        const tx = db.transaction("cards");
+        const cards = tx.objectStore("cards");
+        const settings = cards.get([linePreferencesScope, "settings"]);
+        const branch = cards.get([linePreferencesScope, scope]);
+        tx.oncomplete = () =>
+            resolve({ settings: settings.result?.value, branch: branch.result?.value });
+        tx.onabort = () => reject(tx.error);
+    });
+}

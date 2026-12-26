@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { TreeStateContext } from "@/components/common/TreeStateContext";
 import { createTreeStore, type TreeStore } from "@/state/store/tree";
 import { playSound } from "@/utils/sound";
-import { loadCheckpoint, loadDeck, saveReview } from "./storage";
+import { loadCheckpoint, loadDeck, loadLinePreferences, saveReview } from "./storage";
 import { useLineTraining, type LineTraining } from "./useLineTraining";
 
 vi.mock("@/utils/sound", () => ({ playSound: vi.fn() }));
@@ -16,6 +16,8 @@ vi.mock("./storage", async (original) => ({
   saveReview: vi.fn(async () => {}),
   loadCheckpoint: vi.fn(async () => undefined),
   saveCheckpoint: vi.fn(async () => {}),
+  loadLinePreferences: vi.fn(async () => ({})),
+  saveLinePreference: vi.fn(async () => {}),
 }));
 
 let root: Root;
@@ -44,6 +46,7 @@ beforeEach(async () => {
   vi.clearAllMocks();
   vi.mocked(loadCheckpoint).mockResolvedValue(undefined);
   vi.mocked(loadDeck).mockResolvedValue(new Map());
+  vi.mocked(loadLinePreferences).mockResolvedValue({});
   root = createRoot(document.createElement("div"));
   await act(async () => render(0));
   await act(async () => trainer.start(false));
@@ -195,7 +198,10 @@ it("keeps marked starts through scope, chapter and provider changes and blocks a
   expect(trainer.settings.start).toBe("marked");
   expect(trainer.lines[0].id).toBe(partial);
   await act(async () => trainer.selectBranch([], false));
+  const durableSettings = trainer.settings;
   await act(async () => root.unmount());
+  localStorage.removeItem("line-practice-settings-v1");
+  vi.mocked(loadLinePreferences).mockResolvedValue({ settings: durableSettings });
   root = createRoot(document.createElement("div"));
   await act(async () => render(1));
   expect(trainer.settings.start).toBe("marked");
