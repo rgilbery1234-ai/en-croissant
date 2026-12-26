@@ -39,18 +39,32 @@ function MoveControls({ readOnly }: { readOnly?: boolean }) {
   useHotkeys(keyMap.NEXT_BRANCHING.keys, nextBranching);
   useHotkeys(keyMap.PREVIOUS_BRANCHING.keys, previousBranching);
 
+  return <MoveNavigation start={start} previous={previous} next={next} end={end} />;
+}
+
+export function MoveNavigation({
+  start,
+  previous,
+  next,
+  end,
+}: {
+  start: () => void;
+  previous: () => void;
+  next: () => void;
+  end: () => void;
+}) {
   return (
     <Group grow gap="xs">
-      <ActionIcon variant="default" size="lg" onClick={start}>
+      <ActionIcon variant="default" size="lg" onClick={start} aria-label="First move">
         <IconChevronsLeft />
       </ActionIcon>
-      <ActionIcon variant="default" size="lg" onClick={previous}>
+      <ActionIcon variant="default" size="lg" onClick={previous} aria-label="Previous move">
         <IconChevronLeft />
       </ActionIcon>
-      <ActionIcon variant="default" size="lg" onClick={next}>
+      <ActionIcon variant="default" size="lg" onClick={next} aria-label="Next move">
         <IconChevronRight />
       </ActionIcon>
-      <ActionIcon variant="default" size="lg" onClick={end}>
+      <ActionIcon variant="default" size="lg" onClick={end} aria-label="Last move">
         <IconChevronsRight />
       </ActionIcon>
     </Group>

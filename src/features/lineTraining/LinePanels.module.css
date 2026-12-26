@@ -176,3 +176,18 @@
 .scopeToggle:hover {
   background: var(--mantine-color-default-hover);
 }
+
+.reviewControls {
+  padding: var(--mantine-spacing-xs);
+  margin-top: auto;
+}
+
+.reviewMove {
+  padding-inline: 4px;
+  border-radius: var(--mantine-radius-xs);
+}
+
+.reviewMove:hover,
+.reviewMove[aria-current="step"] {
+  background: var(--mantine-primary-color-light);
+}

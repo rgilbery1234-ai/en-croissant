@@ -240,6 +240,26 @@ async function verify() {
   report.version = await invoke(socket, "plugin:app|version", {});
   assert.equal(report.version, process.argv[3] ?? "0.16.7");
   const documents = await until(() => readLocal("document-dir"), "repertoire directory");
+  if (process.env.CHESSORA_TRAINING_RELIABILITY === "1") {
+    const { verifyTrainingReliability } = await import("./test-training-reliability-windows.mjs");
+    await verifyTrainingReliability({
+      js,
+      wait,
+      click,
+      clickText,
+      socket,
+      documents,
+      openRepertoire,
+      boardAt,
+      fen,
+      pieces,
+      arrows,
+      relaunch,
+      work,
+      report,
+    });
+    return;
+  }
   if (trainingRepertoire) {
     const { verifyTrainingRepertoire } = await import("./test-training-repertoire-windows.mjs");
     await verifyTrainingRepertoire({

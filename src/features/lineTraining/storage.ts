@@ -71,7 +71,11 @@ export async function loadRecentMisses(scope: string, limit = 30) {
     });
 }
 
-export async function saveReview(scope: string, { entry, record }: Review) {
+export async function saveReview(
+    scope: string,
+    { entry, record }: Review,
+    checkpoint?: Checkpoint | null,
+) {
     const db = await open();
     return new Promise<void>((resolve, reject) => {
         const tx = db.transaction(["cards", "reviews"], "readwrite");
@@ -87,6 +91,143 @@ export async function saveReview(scope: string, { entry, record }: Review) {
             }
             cards.put({ scope, id: record.id, entry });
             tx.objectStore("reviews").add({ ...record, scope });
+            if (checkpoint !== undefined) writeCheckpoint(cards, scope, checkpoint);
         };
+    });
+}
+
+type SavedCard = { scope: string; id: string; entry: LineCard };
+type SavedReview = Review["record"] & { scope: string };
+type ResetBackup = { cards: SavedCard[]; reviews: SavedReview[] };
+type MatchesLine = (scope: string, id: string) => boolean;
+const backups = (file: string) => JSON.stringify(["line-reset-backups", file]);
+
+async function editLineProgress<T>(
+    edit: (
+        cards: IDBObjectStore,
+        reviews: IDBObjectStore,
+        setResult: (result: T) => void,
+        abort: (message: string) => void,
+    ) => void,
+) {
+    const db = await open();
+    return new Promise<T>((resolve, reject) => {
+        let result: T;
+        let error: string | undefined;
+        const tx = db.transaction(["cards", "reviews"], "readwrite");
+        tx.onabort = () =>
+            reject(tx.error ?? new Error(error ?? "Line progress could not be changed."));
+        tx.oncomplete = () => resolve(result);
+        edit(
+            tx.objectStore("cards"),
+            tx.objectStore("reviews"),
+            (value) => {
+                result = value;
+            },
+            (message) => {
+                error = message;
+                tx.abort();
+            },
+        );
+    });
+}
+
+function scanScope(
+    store: IDBObjectStore,
+    file: string,
+    scope: string | undefined,
+    visit: (cursor: IDBCursorWithValue) => void,
+    finish?: () => void,
+) {
+    // Scope is JSON with the file as its first element. Use the index to avoid
+    // walking histories for other files or archived resets.
+    const prefix = JSON.stringify([file]).slice(0, -1) + ",";
+    const range = scope ?? IDBKeyRange.bound(prefix, prefix + "\uffff");
+    const request = store.index("scope").openCursor(range);
+    request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor) return finish?.();
+        visit(cursor);
+        cursor.continue();
+    };
+}
+
+export function countResetLines(file: string, scope: string | undefined, matches: MatchesLine) {
+    return editLineProgress<number>((cards, reviews, done) => {
+        const ids = new Set<string>();
+        const count = ({ value }: IDBCursorWithValue) => {
+            if (matches(value.scope, value.id)) ids.add(JSON.stringify([value.scope, value.id]));
+            done(ids.size);
+        };
+        done(0);
+        scanScope(cards, file, scope, count);
+        scanScope(reviews, file, scope, count);
+    });
+}
+
+export function resetLineProgress(
+    file: string,
+    scope: string | undefined,
+    matches: MatchesLine,
+    count: number,
+) {
+    return editLineProgress<void>((cards, reviews, done, abort) => {
+        const backup: ResetBackup = { cards: [], reviews: [] };
+        const ids = new Set<string>();
+        const collect = (rows: SavedCard[] | SavedReview[]) => (cursor: IDBCursorWithValue) => {
+            const row = cursor.value;
+            if (!matches(row.scope, row.id)) return;
+            ids.add(JSON.stringify([row.scope, row.id]));
+            rows.push(row);
+            cursor.delete();
+        };
+        scanScope(cards, file, scope, collect(backup.cards), () =>
+            scanScope(reviews, file, scope, collect(backup.reviews), () => {
+                if (ids.size !== count || !count)
+                    return abort(
+                        "Line progress changed. Reopen Reset lines to confirm the new count.",
+                    );
+                cards.put({
+                    ...backup,
+                    scope: backups(file),
+                    id: Date.now().toString().padStart(16, "0") + ":" + crypto.randomUUID(),
+                });
+                done(undefined);
+            }),
+        );
+    });
+}
+
+export type Checkpoint = {
+    version: 1;
+    current: string;
+    remaining: string[];
+    original: string[];
+    reviewed: string[];
+    missed: string[];
+    total: number;
+    number: number;
+    elapsed: number;
+    branch?: string[];
+    settings: import("./lines").Settings;
+    anchor: string[];
+};
+const checkpointScope = "line-session-checkpoints-v1";
+function writeCheckpoint(cards: IDBObjectStore, scope: string, checkpoint: Checkpoint | null) {
+    if (checkpoint) cards.put({ scope: checkpointScope, id: scope, checkpoint });
+    else cards.delete([checkpointScope, scope]);
+}
+export async function loadCheckpoint(scope: string) {
+    const db = await open();
+    return new Promise<Checkpoint | undefined>((resolve, reject) => {
+        const request = db.transaction("cards").objectStore("cards").get([checkpointScope, scope]);
+        request.onsuccess = () => resolve(request.result?.checkpoint);
+        request.onerror = () => reject(request.error);
+    });
+}
+export function saveCheckpoint(scope: string, checkpoint: Checkpoint | null) {
+    return editLineProgress<void>((cards, _reviews, done) => {
+        writeCheckpoint(cards, scope, checkpoint);
+        done(undefined);
     });
 }

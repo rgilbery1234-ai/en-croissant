@@ -5,15 +5,17 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { TreeStateContext } from "@/components/common/TreeStateContext";
 import { createTreeStore, type TreeStore } from "@/state/store/tree";
 import { playSound } from "@/utils/sound";
-import { saveReview } from "./storage";
+import { loadCheckpoint, loadDeck, saveCheckpoint, saveReview } from "./storage";
 import { useLineTraining, type LineTraining } from "./useLineTraining";
 
 vi.mock("@/utils/sound", () => ({ playSound: vi.fn() }));
 vi.mock("./useLineWeights", () => ({ useLineWeights: () => new Map() }));
 vi.mock("./storage", async (original) => ({
   ...(await original<typeof import("./storage")>()),
-  loadDeck: async () => new Map(),
+  loadDeck: vi.fn(async () => new Map()),
   saveReview: vi.fn(async () => {}),
+  loadCheckpoint: vi.fn(async () => undefined),
+  saveCheckpoint: vi.fn(async () => {}),
 }));
 
 let root: Root;
@@ -40,6 +42,8 @@ beforeEach(async () => {
   store.getState().makeMoves({ payload: ["e4", "c5", "Nf3"] });
   store.setState({ position: [0], dirty: false });
   vi.clearAllMocks();
+  vi.mocked(loadCheckpoint).mockResolvedValue(undefined);
+  vi.mocked(loadDeck).mockResolvedValue(new Map());
   root = createRoot(document.createElement("div"));
   await act(async () => render(0));
   await act(async () => trainer.start(false));
@@ -124,6 +128,7 @@ it("retries the same saved line without consuming another slot", async () => {
 it("limits an explorer session to the supplied line IDs and treats unseen lines as distinct from due", async () => {
   const [line] = trainer.lines;
   await act(async () => trainer.stop());
+  await act(async () => trainer.discardCheckpoint());
   await act(async () => trainer.start(true, undefined, { lines: [line], dueOnly: true }));
   expect(trainer.session).toBeUndefined();
   await act(async () => trainer.start(true, undefined, { lines: [line], dueOnly: false }));
@@ -132,6 +137,7 @@ it("limits an explorer session to the supplied line IDs and treats unseen lines 
   await act(async () => trainer.board!.play("d4"));
   await act(async () => trainer.stop());
   await act(async () => vi.advanceTimersByTimeAsync(16 * 60 * 1000));
+  await act(async () => trainer.discardCheckpoint());
   await act(async () => trainer.start(true, undefined, { lines: [line], dueOnly: true }));
   expect(trainer.session?.run.line.id).toBe(line.id);
   expect(trainer.deck?.get(line.id)?.incorrect).toBe(1);
@@ -176,4 +182,93 @@ it("captures the board starting position until the user explicitly chooses it ag
   await act(async () => trainer.selectStartingPoint("current"));
   expect(trainer.anchor).toEqual([]);
   expect(trainer.lines[0].id).not.toBe(partial.id);
+});
+
+it("keeps marked starts through scope, chapter and provider changes and blocks an invalid mark", async () => {
+  await act(async () => {
+    trainer.stop();
+    store.setState((old) => ({ headers: { ...old.headers, start: [0] } }));
+    trainer.selectStartingPoint("marked");
+  });
+  const partial = trainer.lines[0].id;
+  await act(async () => trainer.selectBranch([0, 0]));
+  expect(trainer.settings.start).toBe("marked");
+  expect(trainer.lines[0].id).toBe(partial);
+  await act(async () => trainer.selectBranch([], false));
+  await act(async () => root.unmount());
+  root = createRoot(document.createElement("div"));
+  await act(async () => render(1));
+  expect(trainer.settings.start).toBe("marked");
+  expect(trainer.lines[0].id).toBe(partial);
+  await act(async () => store.setState((old) => ({ headers: { ...old.headers, start: [99] } })));
+  expect(trainer.invalidMark).toBe(true);
+  await act(async () => trainer.start(true));
+  expect(trainer.session).toBeUndefined();
+  expect(trainer.settings.start).toBe("marked");
+});
+
+it("All includes non-due cards and ignores the normal session cap without writing to FSRS", async () => {
+  await act(async () => {
+    trainer.stop();
+    store.getState().goToMove([]);
+    store.getState().makeMoves({ payload: ["e4", "e5", "Nf3"] });
+    trainer.setSettings((settings) => ({ ...settings, limit: 1 }));
+  });
+  const [first] = trainer.lines;
+  const { createEmptyCard } = await import("ts-fsrs");
+  const card = createEmptyCard(new Date(Date.now() + 86400000));
+  vi.mocked(loadDeck).mockResolvedValue(
+    new Map([[first.id, { card, correct: 1, incorrect: 0, lastFailed: false }]]),
+  );
+  await act(async () => render(1));
+  for (let i = 0; i < 2; i++) {
+    await act(async () => trainer.start(true));
+    expect(trainer.session?.total).toBe(2);
+    expect(trainer.deck?.get(first.id)?.card).toBe(card);
+    await act(async () => trainer.stop());
+  }
+  expect(saveReview).not.toHaveBeenCalled();
+});
+
+it("reviews only played moves and the correction, then repeats just the missed line", async () => {
+  const original = store.getState();
+  await act(async () => trainer.navigateReview("last"));
+  expect(trainer.board?.node.san).toBeNull();
+  await act(async () => trainer.board!.play("d4"));
+  expect(saveReview).toHaveBeenCalledTimes(1);
+  await act(async () => trainer.navigateReview("last"));
+  expect(trainer.board?.node.san).toBe("e4");
+  await act(async () => trainer.navigateReview("next"));
+  await act(async () => trainer.board!.play("c5"));
+  expect(trainer.board?.node.san).toBe("e4");
+  expect(saveReview).toHaveBeenCalledTimes(1);
+  expect(store.getState()).toBe(original);
+  await act(async () => trainer.next());
+  expect(trainer.summary?.missed).toHaveLength(1);
+  await act(async () => trainer.repeat(true));
+  expect(trainer.session?.total).toBe(1);
+  expect(trainer.session?.run.phase).toBe("user");
+  expect(saveReview).toHaveBeenCalledTimes(1);
+});
+
+it("resumes at a safe boundary after a review without grading it again", async () => {
+  await act(async () => {
+    trainer.stop();
+    store.getState().goToMove([]);
+    store.getState().makeMoves({ payload: ["e4", "e5", "Nf3"] });
+    trainer.setSettings((settings) => ({ ...settings, method: "sequential" }));
+  });
+  await act(async () => trainer.start(true));
+  await act(async () => trainer.board!.play("d4"));
+  const transaction = vi.mocked(saveReview).mock.lastCall!;
+  expect(transaction[2]?.number).toBe(2);
+  vi.mocked(loadCheckpoint).mockResolvedValue(transaction[2] ?? undefined);
+  await act(async () => root.unmount());
+  root = createRoot(document.createElement("div"));
+  await act(async () => render(0));
+  await act(async () => trainer.resume());
+  expect(trainer.session?.number).toBe(2);
+  expect(trainer.session?.run.line.id).toBe(transaction[2]?.current);
+  expect(trainer.session?.missed).toHaveLength(1);
+  expect(saveReview).toHaveBeenCalledTimes(1);
 });

@@ -16,6 +16,10 @@ import {
   Text,
   UnstyledButton,
 } from "@mantine/core";
+import { useAtomValue } from "jotai";
+import { useHotkeys } from "react-hotkeys-hook";
+import { MoveNavigation } from "@/components/common/MoveControls";
+import { keyMapAtom } from "@/state/keybinds";
 import { IconBook, IconBulb, IconRoute, IconSettings } from "@tabler/icons-react";
 import {
   lazy,
@@ -141,6 +145,8 @@ export function LineStart({
   const [logs, showLogs] = useState(false);
   const change = (patch: Partial<Settings>) => setSettings((prev) => ({ ...prev, ...patch }));
   const due = stats.Due + stats.Unseen;
+  const [reset, showReset] = useState(false);
+  if (trainer.summary) return <LineSummary trainer={trainer} />;
   return (
     <Stack gap={6}>
       <Group justify="space-between" wrap="nowrap" gap={6}>
@@ -172,7 +178,7 @@ export function LineStart({
                   { value: "beginning", label: "Beginning of repertoire" },
                   {
                     value: "marked",
-                    label: marked ? "Marked starting position" : "Marked position (beginning)",
+                    label: "Marked starting position",
                   },
                   { value: "current", label: "Current board position" },
                 ]}
@@ -249,41 +255,69 @@ export function LineStart({
             ? "From selected board position"
             : marked
               ? "From marked position"
-              : "From beginning · no marked position"}
+              : trainer.invalidMark
+                ? "Marked position is invalid. Set a new mark or choose another starting point."
+                : "No starting position is marked. Mark a position or choose another starting point."}
         </Text>
       )}
       <LineStats trainer={trainer} />
       {error && <Alert color="red">{error}</Alert>}
-      <Group className={classes.startRow} gap="xs" wrap="nowrap">
-        <Button
-          variant="filled"
-          flex={1}
-          size="sm"
-          leftSection={<IconRoute size={18} />}
-          justify="space-between"
-          disabled={!deck || !due}
-          onClick={() => trainer.start(false)}
-          rightSection={
-            <Text component="span" size="xs" fw={500} className={classes.startCount}>
-              {due}
+      {trainer.checkpoint ? (
+        <Stack gap={5} py={4}>
+          <Group justify="space-between" wrap="nowrap">
+            <Text size="sm" fw={600}>
+              Unfinished session
             </Text>
-          }
-        >
-          Start Line Practice
-        </Button>
-        <Button
-          variant="light"
-          color="gray"
-          size="sm"
-          leftSection={<IconBook size={16} />}
-          disabled={!deck || !lines.length}
-          aria-label="Practise All Lines"
-          title="Practise All Lines"
-          onClick={() => trainer.start(true)}
-        >
-          All
-        </Button>
-      </Group>
+            <Text size="xs" c="dimmed">
+              Line {trainer.checkpoint.number} of {trainer.checkpoint.total}
+            </Text>
+          </Group>
+          {!!trainer.checkpoint.branch?.length && (
+            <Text size="xs" c="dimmed">
+              {trainer.checkpoint.branch.join(" ")}
+            </Text>
+          )}
+          <Group gap="xs" wrap="nowrap">
+            <Button size="sm" flex={1} disabled={!deck} onClick={trainer.resume}>
+              Resume session
+            </Button>
+            <Button size="sm" variant="default" onClick={() => void trainer.discardCheckpoint()}>
+              Start new session
+            </Button>
+          </Group>
+        </Stack>
+      ) : (
+        <Group className={classes.startRow} gap="xs" wrap="nowrap">
+          <Button
+            variant="filled"
+            flex={1}
+            size="sm"
+            leftSection={<IconRoute size={18} />}
+            justify="space-between"
+            disabled={!deck || !due || (settings.start === "marked" && !marked)}
+            onClick={() => trainer.start(false)}
+            rightSection={
+              <Text component="span" size="xs" fw={500} className={classes.startCount}>
+                {due}
+              </Text>
+            }
+          >
+            Start Line Practice
+          </Button>
+          <Button
+            variant="light"
+            color="gray"
+            size="sm"
+            leftSection={<IconBook size={16} />}
+            disabled={!deck || !lines.length || (settings.start === "marked" && !marked)}
+            aria-label="Practise All Lines"
+            title="Practise All Lines"
+            onClick={() => trainer.start(true)}
+          >
+            All
+          </Button>
+        </Group>
+      )}
       {(!deck || !lines.length) && !error && (
         <Text size="xs" c="dimmed" role="status">
           {!deck ? "Loading line progress…" : "No saved responses from this position."}
@@ -296,12 +330,140 @@ export function LineStart({
         <Button variant="subtle" size="compact-xs" onClick={() => showLogs(true)}>
           Show line logs
         </Button>
+        <Button
+          size="compact-xs"
+          variant="subtle"
+          color="red"
+          disabled={!deck}
+          onClick={() => showReset(true)}
+        >
+          Reset lines
+        </Button>
       </Group>
       <Suspense fallback={null}>
         <LineScope trainer={trainer} {...scope} />
       </Suspense>
       {logs && <LineLogs scope={trainer.scope} close={() => showLogs(false)} />}
+      {reset && <ResetLines trainer={trainer} close={() => showReset(false)} />}
     </Stack>
+  );
+}
+
+function LineSummary({ trainer }: Props) {
+  const summary = trainer.summary!;
+  const seconds = Math.floor(((summary.ended ?? Date.now()) - summary.started) / 1000);
+  const time = seconds >= 60 ? `${Math.floor(seconds / 60)}m ${seconds % 60}s` : `${seconds}s`;
+  return (
+    <Stack gap="sm" py="sm" data-line-summary>
+      <Text size="md" fw={600}>
+        Practice complete
+      </Text>
+      <SimpleGrid cols={3} spacing="xs">
+        {[
+          ["Lines reviewed", summary.reviewed.length],
+          ["Lines to revisit", summary.missed.length],
+          ["Time studied", time],
+        ].map(([label, value]) => (
+          <div key={label}>
+            <Text size="xs" c="dimmed">
+              {label}
+            </Text>
+            <Text size="sm" fw={600}>
+              {value}
+            </Text>
+          </div>
+        ))}
+      </SimpleGrid>
+      {summary.missed.length > 0 && (
+        <Button size="sm" onClick={() => trainer.repeat(true)}>
+          Review missed lines ({summary.missed.length})
+        </Button>
+      )}
+      <Group grow gap="xs">
+        <Button size="sm" variant="default" onClick={() => trainer.repeat(false)}>
+          Practise again
+        </Button>
+        <Button size="sm" variant="subtle" onClick={trainer.finishSummary}>
+          Finish
+        </Button>
+      </Group>
+    </Stack>
+  );
+}
+
+function ResetLines({ trainer, close }: Props & { close: () => void }) {
+  const [entire, setEntire] = useState(!trainer.selectedBranch?.length);
+  const [preview, setPreview] = useState<Awaited<ReturnType<LineTraining["resetPreview"]>>>();
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const load = useRef(trainer.resetPreview);
+  load.current = trainer.resetPreview;
+  useEffect(() => {
+    let cancelled = false;
+    load.current(entire).then(
+      (result) => {
+        if (!cancelled) setPreview(result);
+      },
+      () => {
+        if (!cancelled) setError("Could not read the affected line schedules.");
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [entire]);
+  return (
+    <Modal title="Reset line progress" opened onClose={() => !busy && close()}>
+      <Stack gap="sm">
+        <NativeSelect
+          label="Scope"
+          value={entire ? "all" : "branch"}
+          disabled={busy}
+          onChange={(event) => {
+            setPreview(undefined);
+            setError("");
+            setEntire(event.currentTarget.value === "all");
+          }}
+          data={[
+            ...(trainer.selectedBranch?.length
+              ? [{ value: "branch", label: "Selected branch" }]
+              : []),
+            { value: "all", label: "Entire repertoire file" },
+          ]}
+        />
+        <Text size="sm">
+          {preview
+            ? `${preview.count} ${preview.count === 1 ? "line schedule" : "line schedules"} with saved progress or reviews will be cleared in this scope.`
+            : "Counting saved line schedules…"}{" "}
+          The previous line records will be archived. Position training, bookmarks and PGNs are
+          kept.
+        </Text>
+        {error && <Alert color="red">{error}</Alert>}
+        <Group justify="end">
+          <Button variant="default" onClick={close} disabled={busy}>
+            Cancel
+          </Button>
+          <Button
+            color="red"
+            loading={busy}
+            disabled={!preview?.count}
+            onClick={async () => {
+              setBusy(true);
+              try {
+                await trainer.reset(preview!);
+                close();
+              } catch (cause) {
+                setError(String(cause));
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            Reset lines
+          </Button>
+        </Group>
+      </Stack>
+    </Modal>
   );
 }
 
@@ -443,8 +605,64 @@ export function LineSession({ trainer, children }: Props & { children: ReactNode
   );
 }
 
-const PlayedMoves = memo(function PlayedMoves({ line, ply }: { line: Line; ply: number }) {
-  const rows = playedMoveRows(line.nodes, line.start, ply);
+type ReviewNavigation = LineTraining["navigateReview"];
+
+function ReviewControls({ navigate }: { navigate: ReviewNavigation }) {
+  const keys = useAtomValue(keyMapAtom);
+  useHotkeys(keys.PREVIOUS_MOVE.keys, () => navigate("previous"));
+  useHotkeys(keys.NEXT_MOVE.keys, () => navigate("next"));
+  useHotkeys(keys.GO_TO_START.keys, () => navigate("first"));
+  useHotkeys(keys.GO_TO_END.keys, () => navigate("last"));
+  useHotkeys(keys.GO_TO_BRANCH_START.keys, () => navigate("first"));
+  useHotkeys(keys.GO_TO_BRANCH_END.keys, () => navigate("last"));
+  return (
+    <div className={classes.reviewControls}>
+      <MoveNavigation
+        start={() => navigate("first")}
+        previous={() => navigate("previous")}
+        next={() => navigate("next")}
+        end={() => navigate("last")}
+      />
+    </div>
+  );
+}
+
+const PlayedMoves = memo(function PlayedMoves({
+  line,
+  ply,
+  end,
+  selected,
+  navigate,
+}: {
+  line: Line;
+  ply: number;
+  end?: number;
+  selected?: number;
+  navigate?: ReviewNavigation;
+}) {
+  const rows = playedMoveRows(line.nodes, line.start, end ?? ply);
+  let index = line.start;
+  const move = (san: string, at: number) =>
+    navigate ? (
+      <UnstyledButton
+        fz="sm"
+        aria-current={selected === at ? "step" : undefined}
+        className={classes.reviewMove}
+        onClick={() => navigate(at)}
+      >
+        {san}
+        {at > ply && (
+          <Text component="span" size="xs" c="dimmed">
+            {" "}
+            (correction)
+          </Text>
+        )}
+      </UnstyledButton>
+    ) : (
+      <Text component="span" size="sm">
+        {san}
+      </Text>
+    );
   return (
     <Paper withBorder flex={1} className={classes.playedPane} data-played-moves>
       <Text size="sm" fw={600} className={classes.playedHeading}>
@@ -452,22 +670,14 @@ const PlayedMoves = memo(function PlayedMoves({ line, ply }: { line: Line; ply: 
       </Text>
       {rows.length ? (
         <ol className={classes.playedList} aria-label="Moves played in this attempt">
-          {rows.map(({ number, white, black }, index) => (
-            <li key={number} data-last={index === rows.length - 1 || undefined}>
+          {rows.map(({ number, white, black }, row) => (
+            <li key={number} data-last={(!navigate && row === rows.length - 1) || undefined}>
               <Text component="span" size="xs" c="dimmed">
                 {number}
                 {white ? "." : "…"}
               </Text>
-              {white && (
-                <Text component="span" size="sm">
-                  {white}
-                </Text>
-              )}
-              {black && (
-                <Text component="span" size="sm">
-                  {black}
-                </Text>
-              )}
+              {white && move(white, ++index)}
+              {black && move(black, ++index)}
             </li>
           ))}
         </ol>
@@ -476,6 +686,7 @@ const PlayedMoves = memo(function PlayedMoves({ line, ply }: { line: Line; ply: 
           Moves will appear as you play.
         </Text>
       )}
+      {navigate && <ReviewControls navigate={navigate} />}
     </Paper>
   );
 });
@@ -483,7 +694,13 @@ const PlayedMoves = memo(function PlayedMoves({ line, ply }: { line: Line; ply: 
 export function LineNotation({ trainer, openExplorer }: Props & { openExplorer?: () => void }) {
   const run = trainer.session?.run;
   return run ? (
-    <PlayedMoves line={run.line} ply={run.ply} />
+    <PlayedMoves
+      line={run.line}
+      ply={run.ply}
+      end={trainer.reviewEnd}
+      selected={trainer.reviewPly}
+      navigate={trainer.reviewEnd === undefined ? undefined : trainer.navigateReview}
+    />
   ) : (
     <SavedLineNotation trainer={trainer} openExplorer={openExplorer} />
   );

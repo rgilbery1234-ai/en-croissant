@@ -16,6 +16,7 @@ import {
     status,
 } from "./lines";
 import { deckKey } from "./storage";
+import { branchResetMatcher } from "./reset";
 import { groupLineSchedules } from "./transpositions";
 
 function fixture(sequences: readonly string[], fen = INITIAL_FEN) {
@@ -232,6 +233,19 @@ describe("transposed line training", () => {
             expect(grouped(lines, new Map(), false)).toHaveLength(2);
             expect(JSON.stringify(tree.root)).toBe(before);
         }
+    });
+
+    it("resets shared move orders only when merging, while excluding unrelated lines", () => {
+        const tree = fixture([...white, "e4 c5 Nf3 d6 d4"]);
+        const lines = collectLines(tree, "white", []);
+        const [first, second, other] = lines;
+        const branch = first.path.slice(0, 2);
+        const ids = lines.map(({ id }) => id);
+        const merged = branchResetMatcher(tree, branch, "white", true, ids);
+        const independent = branchResetMatcher(tree, branch, "white", false, ids);
+        expect(ids.filter(merged)).toEqual([first.id, second.id]);
+        expect(ids.filter(independent)).toEqual([first.id]);
+        expect(merged(other.id)).toBe(false);
     });
 
     it("keeps different trainee decisions and requires a shared playable continuation", () => {

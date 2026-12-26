@@ -65,7 +65,7 @@ export function lineCatalog(root: TreeNode, index = indexRepertoire(root)) {
     return { root, keysByFen, occurrences, index };
 }
 
-function trace(root: TreeNode, path: number[]) {
+export function traceLinePath(root: TreeNode, path: number[]) {
     const nodes = [root];
     for (const index of path) {
         const child = nodes[nodes.length - 1].children[index];
@@ -83,7 +83,7 @@ export function collectLines(
     branch?: number[],
 ) {
     const { root, keysByFen, occurrences } = catalog;
-    const selected = trace(root, anchor).at(-1);
+    const selected = traceLinePath(root, anchor).at(-1);
     const key = selected && keysByFen.get(selected.fen);
     if (!key || !selected) return [];
     const starts = [anchor];
@@ -96,14 +96,14 @@ export function collectLines(
         }
     }
     const sharesPrefix = (a: number[], b: number[]) =>
-        a.slice(0, b.length).every((n, i) => n === b[i]);
+        a.length >= b.length && b.every((n, i) => n === a[i]);
     const lines = new Map<string, Line>();
     // Two source paths can give different first answers to the exact same visible
     // prompt. Prefer the selected occurrence, then the first compatible saved one.
     const answers = new Map<string, string>();
     for (const start of starts) {
-        if (branch && !sharesPrefix(start, branch)) continue;
-        const nodes = trace(root, start);
+        if (branch && !sharesPrefix(start, branch) && !sharesPrefix(branch, start)) continue;
+        const nodes = traceLinePath(root, start);
         const path = start.slice();
         function walk(answered: boolean, prefix: string) {
             const node = nodes[nodes.length - 1];
@@ -278,7 +278,7 @@ export function nextMove(
     return next;
 }
 
-export function review(run: Run, grade: Grade, previous?: LineCard) {
+export function review(run: Run, grade: Grade, previous?: LineCard, scheduleId = run.line.id) {
     if (!run.ratings || (run.phase === "failed" && grade !== 1))
         throw new Error("Invalid line rating");
     const { card, log } = run.ratings[grade];
@@ -290,7 +290,7 @@ export function review(run: Run, grade: Grade, previous?: LineCard) {
         incorrect: (previous?.incorrect ?? 0) + Number(failed),
     };
     const record = {
-        id: run.line.id,
+        id: scheduleId,
         moves: lineText(run.line, undefined, run.line.start),
         log,
         nextDue: card.due,
@@ -300,4 +300,45 @@ export function review(run: Run, grade: Grade, previous?: LineCard) {
         duration: +log.review - run.since,
     };
     return { entry, record };
+}
+
+// Review a failed move's correction, but never expose the rest of the saved line.
+export function reviewEnd(run: Run) {
+    if (run.phase === "rate") return run.ply;
+    if (run.phase !== "failed") return undefined;
+    return Math.min(run.line.path.length, run.ply + Number(run.feedback?.ply === run.ply));
+}
+
+export function savedLine(
+    catalog: ReturnType<typeof lineCatalog>,
+    side: Color,
+    id: string,
+): Line | undefined {
+    const [rootKey, start, text] = JSON.parse(id) as [string, number, string];
+    if (catalog.keysByFen.get(catalog.root.fen) !== rootKey || !text) return;
+    const path: number[] = [];
+    const nodes = [catalog.root];
+    for (const move of text.split(" ")) {
+        const parent = nodes.at(-1)!;
+        const index = parent.children.findIndex((node) => node.move && makeUci(node.move) === move);
+        if (index < 0) return;
+        path.push(index);
+        nodes.push(parent.children[index]);
+    }
+    if (
+        !Number.isInteger(start) ||
+        start < 0 ||
+        start >= path.length ||
+        nodes.at(-1)!.children.length
+    )
+        return;
+    if (!nodes.slice(start, -1).some((node) => sideToMove(node) === side)) return;
+    return {
+        id,
+        path,
+        nodes,
+        start,
+        anchor: nodes[start],
+        transpositionKey: transposedLineKey(nodes, start, side, catalog.index),
+    };
 }
