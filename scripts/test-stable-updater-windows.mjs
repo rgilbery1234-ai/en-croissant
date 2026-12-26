@@ -519,11 +519,13 @@ try {
     incomingLineState.explorer = await readExplorerPreferences();
     if (refinementUpgrade) {
       await clickButton("#topRight button", "Options");
-      await browser(() => {
+      await awaitBrowser(() => {
         const start = document.querySelector('[aria-label="Start lines from"]');
+        if (!start?.getClientRects().length) return false;
         start.value = "marked";
         start.dispatchEvent(new Event("change", {bubbles:true}));
-      });
+        return true;
+      }, "the starting-position select in v0.16.12");
       await clickButton("#topRight button", "Options");
       await awaitBrowser(() => JSON.parse(localStorage.getItem("line-practice-settings-v1"))?.start === "marked", "saved marked preference");
       incomingLineState.preferences = await readLinePreferences();
