@@ -342,7 +342,18 @@ export async function verifyTrainingReliability({
     );
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
-  await click('[data-training-explorer] button[aria-label^="Set training scope to"]');
+  const scopeButton = simplified
+    ? '[data-training-explorer] [data-index]:has([data-explorer-row][aria-label*="1...c5"]) button[aria-label^="Set training scope to"]'
+    : '[data-training-explorer] button[aria-label^="Set training scope to"]';
+  await click(scopeButton);
+  if (simplified) {
+    await wait(
+      (scope) =>
+        JSON.parse(localStorage.getItem("line-practice-scopes-v1") ?? "{}")[scope]?.includes("c5"),
+      "the Sicilian training scope is selected",
+      scope,
+    );
+  }
   assert.equal((await prefs()).start, "marked");
   if (simplified) {
     await all();
