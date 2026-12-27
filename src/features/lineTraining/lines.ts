@@ -1,7 +1,8 @@
 import { type Color, makeUci } from "chessops";
+import { memoize } from "proxy-memoize";
 import { type Card, createEmptyCard, fsrs, type Grade, type RecordLog } from "ts-fsrs";
 import { indexRepertoire } from "@/utils/repertoireIndex";
-import type { TreeNode } from "@/utils/treeReducer";
+import { type TreeNode, treeIterator } from "@/utils/treeReducer";
 import { transposedLineKey } from "./transpositions";
 
 export type Settings = {
@@ -54,7 +55,11 @@ export function lineText(line: Line, end = line.path.length, from = 0) {
 
 // Build once per chapter. Navigation to a new anchor only looks up its occurrences.
 // Index references to nodes, never copy an annotated tree into a training deck.
-export function lineCatalog(root: TreeNode, index = indexRepertoire(root)) {
+export function lineCatalog(
+    root: TreeNode,
+    index = indexRepertoire(root),
+    endpointSignature = trainingEndpointSignature(root),
+) {
     const { keysByFen, responses } = index;
     const occurrences = new Map<string, number[][]>();
     for (const { key, path } of responses) {
@@ -62,7 +67,8 @@ export function lineCatalog(root: TreeNode, index = indexRepertoire(root)) {
         paths.push(path);
         occurrences.set(key, paths);
     }
-    return { root, keysByFen, occurrences, index };
+    const markedEndpoints = new Set(endpointSignature ? endpointSignature.split(";") : []);
+    return { root, keysByFen, occurrences, index, markedEndpoints };
 }
 
 export function traceLinePath(root: TreeNode, path: number[]) {
@@ -73,6 +79,80 @@ export function traceLinePath(root: TreeNode, path: number[]) {
         nodes.push(child);
     }
     return nodes;
+}
+
+const lineEndMarker = /\[%lineend\]/i;
+
+// Keep comment edits from rebuilding the trainer unless an endpoint changed.
+export const trainingEndpointSignature = memoize((root: TreeNode) => {
+    const endpoints: string[] = [];
+    for (const { node, position } of treeIterator(root)) {
+        if (position.length && lineEndMarker.test(node.comment)) {
+            endpoints.push(position.join(","));
+        }
+    }
+    return endpoints.join(";");
+});
+
+export function isTrainingEndpoint(node: TreeNode) {
+    return node.children.length === 0 || lineEndMarker.test(node.comment);
+}
+
+function withoutRedundantPrefixes(
+    lines: Line[],
+    side: Color,
+    catalog: ReturnType<typeof lineCatalog>,
+) {
+    if (lines.length < 2) return lines;
+    const { index, keysByFen } = catalog;
+    const candidates = new Map<string, Line[]>();
+    const continuation = (nodes: TreeNode[], start: number, end: number) =>
+        nodes
+            .slice(start + 1, end + 1)
+            .map((node) => makeUci(node.move!))
+            .join(" ");
+    for (const line of lines) {
+        const end = line.nodes.at(-1)!;
+        if (catalog.markedEndpoints.size && catalog.markedEndpoints.has(line.path.join(",")))
+            continue;
+        const position = keysByFen.get(end.fen);
+        if (!position) continue;
+        const key = `${line.path.length - line.start}|${position}`;
+        const shorter = candidates.get(key) ?? [];
+        shorter.push(line);
+        candidates.set(key, shorter);
+    }
+    const redundant = new Set<Line>();
+    const exact = new Map<Line, string>();
+    for (const line of lines) {
+        for (let ply = line.start + 1; ply < line.path.length; ply++) {
+            const key = `${ply - line.start}|${keysByFen.get(line.nodes[ply].fen)}`;
+            const shorter = candidates.get(key);
+            if (!shorter?.some((candidate) => !redundant.has(candidate))) continue;
+            const prefix = continuation(line.nodes, line.start, ply);
+            const transposition = transposedLineKey(
+                line.nodes.slice(0, ply + 1),
+                line.start,
+                side,
+                index,
+            );
+            for (const candidate of shorter) {
+                if (redundant.has(candidate)) continue;
+                if (!exact.has(candidate))
+                    exact.set(
+                        candidate,
+                        continuation(candidate.nodes, candidate.start, candidate.path.length),
+                    );
+                if (
+                    exact.get(candidate) === prefix ||
+                    (transposition && candidate.transpositionKey === transposition)
+                ) {
+                    redundant.add(candidate);
+                }
+            }
+        }
+    }
+    return lines.filter((line) => !redundant.has(line));
 }
 
 export function collectLines(
@@ -107,14 +187,16 @@ export function collectLines(
         const path = start.slice();
         function walk(answered: boolean, prefix: string) {
             const node = nodes[nodes.length - 1];
-            if (!node.children.length) {
-                if (!answered) return;
+            const forced = branch?.[path.length];
+            const markedEnd =
+                catalog.markedEndpoints.size > 0 && catalog.markedEndpoints.has(path.join(","));
+            if (forced === undefined && answered && (!node.children.length || markedEnd)) {
                 const moves = nodes
                     .slice(1)
                     .map((n) => makeUci(n.move!))
                     .join(" ");
                 const id = lineId(keysByFen.get(root.fen), start.length, moves);
-                if (!lines.has(id))
+                if (!lines.has(id) || markedEnd)
                     lines.set(id, {
                         id,
                         nodes: nodes.slice(),
@@ -128,16 +210,16 @@ export function collectLines(
                             catalog.index,
                         ),
                     });
-                return;
             }
             const own = sideToMove(node) === side;
-            const forced = branch?.[path.length];
             const firstOnly = forced === undefined && own && mode === "practice";
             const from = forced ?? 0;
-            const end = forced === undefined ? (firstOnly ? 1 : node.children.length) : from + 1;
+            const end = forced === undefined ? node.children.length : from + 1;
             for (let i = from; i < end; i++) {
                 const child = node.children[i];
                 if (!child?.move || !child.san || !keysByFen.get(child.fen)) continue;
+                // PGN variations may repeat the main move as a separate saved subtree.
+                if (firstOnly && i !== 0 && child.san !== node.children[0]?.san) continue;
                 if (firstOnly && starts.length > 1) {
                     const expected = answers.get(prefix);
                     if (expected && expected !== child.san) continue;
@@ -152,7 +234,8 @@ export function collectLines(
         }
         walk(false, "");
     }
-    return Array.from(lines.values());
+    const collected = Array.from(lines.values());
+    return mode === "practice" ? withoutRedundantPrefixes(collected, side, catalog) : collected;
 }
 
 export type LineCard = { card: Card; correct: number; incorrect: number; lastFailed: boolean };
@@ -329,7 +412,7 @@ export function savedLine(
         !Number.isInteger(start) ||
         start < 0 ||
         start >= path.length ||
-        nodes.at(-1)!.children.length
+        !isTrainingEndpoint(nodes.at(-1)!)
     )
         return;
     if (!nodes.slice(start, -1).some((node) => sideToMove(node) === side)) return;

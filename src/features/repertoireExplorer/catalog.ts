@@ -1,7 +1,13 @@
 import { makeUci } from "chessops";
 import { INITIAL_FEN } from "chessops/fen";
 import { memoize } from "proxy-memoize";
-import { collectLines, lineCatalog, lineId, sideToMove } from "@/features/lineTraining/lines";
+import {
+    collectLines,
+    isTrainingEndpoint,
+    lineCatalog,
+    lineId,
+    sideToMove,
+} from "@/features/lineTraining/lines";
 import { transposedLineKey } from "@/features/lineTraining/transpositions";
 import { ANNOTATION_INFO } from "@/utils/annotation";
 import { indexRepertoire } from "@/utils/repertoireIndex";
@@ -138,7 +144,7 @@ export const indexChapter = memoize(
                 start: leaves.length,
                 end: leaves.length,
                 lineId:
-                    answered && rootKey && !node.children.length
+                    answered && rootKey && isTrainingEndpoint(node)
                         ? lineId(rootKey, 0, uci)
                         : undefined,
                 lastAlternate,
@@ -172,8 +178,9 @@ export const indexChapter = memoize(
                     .filter(Boolean)
                     .join(" "),
             );
-            if (!node.children.length && path.length) {
-                entry.name = openingChanged ? entry.name : opening?.name || entry.name;
+            if (path.length && (entry.lineId || !node.children.length)) {
+                if (!node.children.length)
+                    entry.name = openingChanged ? entry.name : opening?.name || entry.name;
                 if (entry.lineId) entry.transpositionKey = transposedLineKey(trail, 0, side, index);
                 leaves.push(entry);
             }
@@ -188,7 +195,9 @@ export const indexChapter = memoize(
                     `${moves} ${normalizeMoves(child.san)}`.trim(),
                     `${notation} ${label}`.trim(),
                     nextNotes,
-                    ownMove && i !== 0 ? path.length : lastAlternate,
+                    ownMove && i !== 0 && child.san !== node.children[0]?.san
+                        ? path.length
+                        : lastAlternate,
                     !!positionKey && !!index.keysByFen.get(child.fen) && (answered || ownMove),
                     opening,
                     entry,
@@ -211,6 +220,8 @@ export const indexChapter = memoize(
             byPosition,
             leaves,
             annotated,
+            trainingCatalog: lineCatalog(root, index),
+            markedStart: headers.start,
         };
     },
 );
@@ -252,8 +263,25 @@ export function matches(entry: Entry, query: string, alias?: string) {
     return prepareSearch(query)(entry, alias);
 }
 
-export function branchLines(root: TreeNode, chapter: Chapter, entry: Entry, leafOnly = false) {
+export function branchLines(
+    chapter: Chapter,
+    entry: Entry,
+    leafOnly = false,
+    anchor: number[] = [],
+) {
     if (leafOnly && !entry.lineId) return [];
-    const lines = collectLines(lineCatalog(root), chapter.side, [], "practice", entry.path);
-    return leafOnly ? lines.filter((line) => line.id === entry.lineId) : lines;
+    const lines = collectLines(
+        chapter.trainingCatalog,
+        chapter.side,
+        anchor,
+        "practice",
+        entry.path,
+    );
+    return leafOnly
+        ? lines.filter(
+              (line) =>
+                  line.path.length === entry.path.length &&
+                  line.path.every((step, i) => step === entry.path[i]),
+          )
+        : lines;
 }

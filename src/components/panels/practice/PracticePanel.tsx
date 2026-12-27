@@ -8,20 +8,17 @@ import {
   Group,
   Modal,
   Paper,
-  Progress,
   SegmentedControl,
   SimpleGrid,
   Stack,
   Tabs,
   Text,
   ThemeIcon,
-  Tooltip,
 } from "@mantine/core";
 import { useToggle } from "@mantine/hooks";
 import {
   IconArrowBack,
   IconArrowRight,
-  IconBook,
   IconCheck,
   IconFlame,
   IconInfoCircle,
@@ -41,9 +38,7 @@ import { TreeStateContext } from "@/components/common/TreeStateContext";
 import {
   findPracticePositions,
   practicePath,
-  formatReviewInterval,
   getCardForReview,
-  getNextReviewTimes,
   getStats,
   syncDeck,
   updateCardPerformance,
@@ -68,6 +63,14 @@ import { getNodeAtPath } from "@/utils/treeReducer";
 import lineClasses from "@/features/lineTraining/LinePanels.module.css";
 import { LineSession, LineStart } from "@/features/lineTraining/LinePanels";
 import type { LineTraining } from "@/features/lineTraining/useLineTraining";
+import {
+  PracticeAllButton,
+  PracticeFeedbackHeading,
+  PracticeFeedbackPanel,
+  PracticeProgress,
+  PracticeStartButton,
+  QualityRatingPanel,
+} from "./PracticePresentation";
 import RepertoireInfo from "./RepertoireInfo";
 
 const rootPath: number[] = [];
@@ -335,20 +338,7 @@ function PracticePanel({
         <Tabs.Panel value="train" className={lineClasses.train}>
           <Stack p="sm" gap="xs" key={line ? "session" : "positions"}>
             {line ? (
-              <LineSession trainer={trainer}>
-                {line.phase === "rate" && line.ratings && (
-                  <QualityRatingPanel
-                    onRate={trainer.rate}
-                    times={{
-                      1: line.ratings[1].card.due,
-                      2: line.ratings[2].card.due,
-                      3: line.ratings[3].card.due,
-                      4: line.ratings[4].card.due,
-                    }}
-                    lineSession
-                  />
-                )}
-              </LineSession>
+              <LineSession trainer={trainer} />
             ) : (
               <>
                 {idle && (
@@ -409,65 +399,7 @@ function PracticePanel({
                       <>
                         {!showLineStats && (
                           <>
-                            <Stack gap={4}>
-                              <Group justify="space-between">
-                                <Text fz="xs" fw={500}>
-                                  {t("Board.Practice.Progress")}
-                                </Text>
-                                <Text fz="xs" c="dimmed">
-                                  {Math.round((stats.practiced / stats.total) * 100)}%
-                                </Text>
-                              </Group>
-                              <Progress.Root size="sm">
-                                <Tooltip
-                                  label={`${t("Board.Practice.Practiced")}: ${stats.practiced}`}
-                                >
-                                  <Progress.Section
-                                    value={(stats.practiced / stats.total) * 100}
-                                    color="blue"
-                                  />
-                                </Tooltip>
-                                <Tooltip label={`${t("Board.Practice.Due")}: ${stats.due}`}>
-                                  <Progress.Section
-                                    value={(stats.due / stats.total) * 100}
-                                    color="yellow"
-                                  />
-                                </Tooltip>
-                                <Tooltip label={`${t("Board.Practice.Unseen")}: ${stats.unseen}`}>
-                                  <Progress.Section
-                                    value={(stats.unseen / stats.total) * 100}
-                                    color="gray"
-                                  />
-                                </Tooltip>
-                              </Progress.Root>
-                            </Stack>
-
-                            <SimpleGrid cols={3} spacing="xs">
-                              <Paper p="xs" withBorder radius="sm">
-                                <Text fz={10} tt="uppercase" c="dimmed" fw={600}>
-                                  {t("Board.Practice.Practiced")}
-                                </Text>
-                                <Text fz="lg" fw={700} c="blue">
-                                  {stats.practiced}
-                                </Text>
-                              </Paper>
-                              <Paper p="xs" withBorder radius="sm">
-                                <Text fz={10} tt="uppercase" c="dimmed" fw={600}>
-                                  {t("Board.Practice.Due")}
-                                </Text>
-                                <Text fz="lg" fw={700} c="yellow">
-                                  {stats.due}
-                                </Text>
-                              </Paper>
-                              <Paper p="xs" withBorder radius="sm">
-                                <Text fz={10} tt="uppercase" c="dimmed" fw={600}>
-                                  {t("Board.Practice.Unseen")}
-                                </Text>
-                                <Text fz="lg" fw={700} c="dimmed">
-                                  {stats.unseen}
-                                </Text>
-                              </Paper>
-                            </SimpleGrid>
+                            <PracticeProgress stats={stats} />
 
                             {(practiceState.phase !== "idle" ||
                               sessionStats.correct > 0 ||
@@ -560,39 +492,24 @@ function PracticePanel({
                                   </Stack>
                                 </Paper>
                               ) : (
-                                <Button
-                                  size="sm"
-                                  variant="light"
-                                  flex={1}
+                                <PracticeStartButton
+                                  icon={<IconTarget size={20} />}
+                                  count={stats.due + stats.unseen}
                                   onClick={startPractice}
-                                  leftSection={<IconTarget size={20} />}
-                                  justify="space-between"
-                                  rightSection={
-                                    <Badge size="sm" variant="white" color="blue">
-                                      {stats.due + stats.unseen}
-                                    </Badge>
-                                  }
                                 >
                                   {t("Board.Practice.StartPractice")}
-                                </Button>
+                                </PracticeStartButton>
                               )}
-                              <Button
-                                size="sm"
-                                variant="light"
-                                color="gray"
-                                aria-label={t("Board.Practice.PracticeFullRepertoire")}
-                                title={t("Board.Practice.PracticeFullRepertoire")}
+                              <PracticeAllButton
+                                label={t("Board.Practice.PracticeFullRepertoire")}
                                 onClick={startFullPractice}
-                                leftSection={<IconBook size={16} />}
-                              >
-                                All
-                              </Button>
+                              />
                             </Group>
                           </Stack>
                         )}
 
                         {practiceState.phase === "waiting" && (
-                          <Paper p="sm" withBorder>
+                          <PracticeFeedbackPanel>
                             {practiceState.currentFen &&
                             (currentFen !== practiceState.currentFen ||
                               currentAnswer !== practiceState.answer) ? (
@@ -648,7 +565,7 @@ function PracticePanel({
                                 </Button>
                               </Group>
                             )}
-                          </Paper>
+                          </PracticeFeedbackPanel>
                         )}
 
                         {practiceState.phase === "correct" && sessionStats.mode !== "full" && (
@@ -664,16 +581,11 @@ function PracticePanel({
                         )}
 
                         {practiceState.phase === "incorrect" && (
-                          <Paper p="sm" withBorder>
+                          <PracticeFeedbackPanel>
                             <Stack gap="xs" align="center">
-                              <Group gap="xs">
-                                <ThemeIcon size="md" color="red" variant="light" radius="xl">
-                                  <IconX size={16} />
-                                </ThemeIcon>
-                                <Text fw={500} c="red">
-                                  {t("Common.Incorrect")}
-                                </Text>
-                              </Group>
+                              <PracticeFeedbackHeading tone="red">
+                                {t("Common.Incorrect")}
+                              </PracticeFeedbackHeading>
                               <Text fz="sm" c="dimmed">
                                 {t("Board.Practice.CorrectMoveWas", {
                                   move: practiceState.answer,
@@ -683,7 +595,7 @@ function PracticePanel({
                                 {t("Board.Practice.NextPosition")}
                               </Button>
                             </Stack>
-                          </Paper>
+                          </PracticeFeedbackPanel>
                         )}
 
                         <Group gap="xs">
@@ -762,125 +674,6 @@ function PracticePanel({
         <LogsModal open={logsOpen} setOpen={setLogsOpen} logs={deck.logs} prompts={prompts} />
       )}
     </>
-  );
-}
-
-function QualityRatingPanel({
-  onRate,
-  card,
-  timeTaken,
-  times,
-  lineSession,
-}: {
-  onRate: (grade: 1 | 2 | 3 | 4) => void;
-  card?: import("ts-fsrs").Card;
-  timeTaken?: number;
-  times?: ReturnType<typeof getNextReviewTimes>;
-  lineSession?: boolean;
-}) {
-  const { t } = useTranslation();
-  const reviewTimes = times ?? (card ? getNextReviewTimes(card) : null);
-
-  return (
-    <Paper p={times ? 0 : "sm"} withBorder={!times} w="100%">
-      <Stack className={lineClasses.rating} gap="sm" align="center">
-        {!lineSession && (
-          <Group gap="xs">
-            <ThemeIcon size="md" color="green" variant="light" radius="xl">
-              <IconCheck size={16} />
-            </ThemeIcon>
-            <Text fw={500} c="green">
-              {t("Board.Practice.Correct")}
-            </Text>
-            {timeTaken !== undefined && (
-              <Text fz="xs" c="dimmed">
-                ({(timeTaken / 1000).toFixed(1)}s)
-              </Text>
-            )}
-          </Group>
-        )}
-        <Text fz="sm" c="dimmed" className={lineClasses.ratingHint}>
-          {t("Board.Practice.HowDifficult")}
-        </Text>
-        <SimpleGrid cols={4} spacing="xs" style={{ width: "100%" }}>
-          <Tooltip label={t("Board.Practice.AgainHint")}>
-            <Button
-              color="red"
-              variant="light"
-              size="compact-md"
-              onClick={() => onRate(1)}
-              style={{ height: "auto", padding: "4px 0" }}
-            >
-              <Stack gap={0} align="center">
-                <Text fz="xs" fw={600}>
-                  {t("Board.Practice.Again")}
-                </Text>
-                <Text fz={10} c="dimmed">
-                  {reviewTimes ? formatReviewInterval(reviewTimes[1]) : ""}
-                </Text>
-              </Stack>
-            </Button>
-          </Tooltip>
-          <Tooltip label={t("Board.Practice.HardHint")}>
-            <Button
-              color="orange"
-              variant="light"
-              size="compact-md"
-              onClick={() => onRate(2)}
-              style={{ height: "auto", padding: "4px 0" }}
-            >
-              <Stack gap={0} align="center">
-                <Text fz="xs" fw={600}>
-                  {t("Board.Practice.Hard")}
-                </Text>
-                <Text fz={10} c="dimmed">
-                  {reviewTimes ? formatReviewInterval(reviewTimes[2]) : ""}
-                </Text>
-              </Stack>
-            </Button>
-          </Tooltip>
-          <Tooltip label={t("Board.Practice.GoodHint")}>
-            <Button
-              color="blue"
-              variant="light"
-              size="compact-md"
-              onClick={() => onRate(3)}
-              style={{ height: "auto", padding: "4px 0" }}
-            >
-              <Stack gap={0} align="center">
-                <Text fz="xs" fw={600}>
-                  {t("Board.Practice.Good")}
-                </Text>
-                <Text fz={10} c="dimmed">
-                  {reviewTimes ? formatReviewInterval(reviewTimes[3]) : ""}
-                </Text>
-              </Stack>
-            </Button>
-          </Tooltip>
-          <Tooltip label={t("Board.Practice.EasyHint")}>
-            <Button
-              color="green"
-              variant="light"
-              size="compact-md"
-              onClick={() => onRate(4)}
-              style={{ height: "auto", padding: "4px 0" }}
-            >
-              <Stack gap={0} align="center">
-                <Text fz="xs" fw={600}>
-                  {t("Board.Practice.Easy")}
-                </Text>
-                <Text fz={10} c="dimmed">
-                  {reviewTimes ? formatReviewInterval(reviewTimes[4]) : ""}
-                </Text>
-              </Stack>
-            </Button>
-          </Tooltip>
-        </SimpleGrid>
-        <Text fz={10} c="dimmed" className={lineClasses.ratingHint}>
-          {t("Board.Practice.KeyboardHint")}
-        </Text>
-      </Stack>
-    </Paper>
   );
 }
 

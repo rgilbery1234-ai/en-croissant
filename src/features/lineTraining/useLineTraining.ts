@@ -29,26 +29,23 @@ import {
     review,
     reviewEnd,
     traceLinePath,
+    trainingEndpointSignature,
     type Run,
-    savedLine,
     type Settings,
     status,
 } from "./lines";
 import { branchResetMatcher } from "./reset";
 import {
-    type Checkpoint,
     countResetLines,
     deckKey,
-    loadCheckpoint,
     loadLinePreferences,
     loadDeck,
     resetLineProgress,
-    saveCheckpoint,
     saveLinePreference,
     saveReview,
     type Review,
 } from "./storage";
-import { groupLineSchedules } from "./transpositions";
+import { groupLineSchedules, sharedSchedules } from "./transpositions";
 import { useLineWeights } from "./useLineWeights";
 
 export const linePreferences = atomWithStorage("line-practice-settings-v1", defaults, undefined, {
@@ -63,40 +60,17 @@ const lineScopes = atomWithStorage<Record<string, string[]>>(
 const beginning: number[] = [];
 const empty: Deck = new Map();
 
-function sharedSchedules(repertoire: Line[], pool: Line[], deck: Deck | undefined, merge: boolean) {
-    if (!merge || !deck || repertoire === pool) return new Map<string, string>();
-    const ids = new Map<string, string>();
-    const candidates = [
-        ...new Map([...repertoire, ...pool].map((line) => [line.id, line])).values(),
-    ];
-    for (const { line, alternatives } of groupLineSchedules(
-        candidates,
-        deck,
-        true,
-        (line) => line.transpositionKey,
-    )) {
-        if (!deck.has(line.id)) continue;
-        for (const alternative of alternatives) ids.set(alternative.id, line.id);
-    }
-    return ids;
-}
-
 type Session = {
     run: Run;
     remaining: Line[];
     total: number;
     number: number;
-    correct: number;
-    incorrect: number;
-    streak: number;
     original: Line[];
     reviewed: string[];
     missed: string[];
     started: number;
     ended?: number;
     settings: Settings;
-    branch?: string[];
-    anchorMoves: string[];
     scheduleId: string;
     scheduleIds: Map<string, string>;
     nextAfterFailure?: Session;
@@ -111,6 +85,9 @@ export function useLineTraining(enabled: boolean, file: string, chapter: number)
     const store = useContext(TreeStateContext)!;
     const [settings, setStoredSettings] = useAtom(linePreferences);
     const repertoire = useStore(store, (s) => (enabled ? indexRepertoire(s.root) : null));
+    const endpointSignature = useStore(store, (s) =>
+        enabled ? trainingEndpointSignature(s.root) : "",
+    );
     const side = useStore(store, (s) => s.headers.orientation ?? "white");
     const scope = deckKey(file, chapter, side);
     const [currentStart, setCurrentStart] = useState<{ scope: string; path: number[] }>();
@@ -143,8 +120,9 @@ export function useLineTraining(enabled: boolean, file: string, chapter: number)
     // Use the same invalidation as Classic. Engine scores and annotations cannot
     // interrupt a line or make the catalog rebuild on each input.
     const catalog = useMemo(
-        () => (repertoire ? lineCatalog(store.getState().root, repertoire) : null),
-        [store, repertoire],
+        () =>
+            repertoire ? lineCatalog(store.getState().root, repertoire, endpointSignature) : null,
+        [store, repertoire, endpointSignature],
     );
     const [scopes, setScopes] = useAtom(lineScopes);
     const branch = scopes[scope];
@@ -197,6 +175,12 @@ export function useLineTraining(enabled: boolean, file: string, chapter: number)
             moves.push(child.san);
             node = child;
         }
+        if (
+            moves.length !== (branch?.length ?? 0) ||
+            moves.some((move, i) => move !== branch?.[i])
+        ) {
+            setSummary(undefined);
+        }
         saveBranch(moves);
         if (navigate) store.getState().goToMove(path);
         showViewer(false);
@@ -215,18 +199,16 @@ export function useLineTraining(enabled: boolean, file: string, chapter: number)
                 : rawLines,
         [settings.mergeTransposed, selectedBranch, catalog, side, anchor, rawLines],
     );
-    const [branchPool, setBranchPool] = useState<Line[]>();
     const [loaded, setLoaded] = useState<{ scope: string; cards: Deck }>();
     const deck = loaded?.scope === scope ? loaded.cards : undefined;
     const merge = settings.mergeTransposed !== false;
-    const activePool = branchPool ?? rawLines;
     const groups = useMemo(
-        () => groupLineSchedules(activePool, deck ?? empty, merge, (l) => l.transpositionKey),
-        [activePool, deck, merge],
+        () => groupLineSchedules(rawLines, deck ?? empty, merge, (l) => l.transpositionKey),
+        [rawLines, deck, merge],
     );
     const scheduleIds = useMemo(
-        () => sharedSchedules(repertoireLines, activePool, deck, merge),
-        [activePool, deck, merge, repertoireLines],
+        () => sharedSchedules(repertoireLines, rawLines, deck, merge),
+        [rawLines, deck, merge, repertoireLines],
     );
     const progressDeck = useMemo(() => {
         if (!deck || !scheduleIds.size) return deck ?? empty;
@@ -235,7 +217,6 @@ export function useLineTraining(enabled: boolean, file: string, chapter: number)
         return progress;
     }, [deck, scheduleIds]);
     const activeLines = useMemo(() => groups.map((group) => group.line), [groups]);
-    const weights = useLineWeights(activeLines, side, enabled && settings.method === "database");
     const [viewer, showViewer] = useState(false);
     // Explanatory variations stay out of both automatic queues. Only enumerate
     // them when the user explicitly requests the read-only list.
@@ -259,10 +240,12 @@ export function useLineTraining(enabled: boolean, file: string, chapter: number)
         return result;
     }, [activeLines, deck, groups, now, progressDeck]);
     const [session, setSession] = useState<Session>();
+    const weights = useLineWeights(
+        session?.original ?? activeLines,
+        side,
+        enabled && (session?.settings ?? settings).method === "database",
+    );
     const [summary, setSummary] = useState<Session>();
-    const [saved, setSaved] = useState<{ scope: string; checkpoint?: Checkpoint }>();
-    const checkpoint = saved?.scope === scope ? saved.checkpoint : undefined;
-    const starting = useRef(false);
     const live = useRef<Session | undefined>(undefined);
     const [viewedMove, setViewedMove] = useState<{ run: Run; ply: number }>();
 
@@ -274,7 +257,6 @@ export function useLineTraining(enabled: boolean, file: string, chapter: number)
     useLayoutEffect(() => {
         setSession(undefined);
         setSummary(undefined);
-        setBranchPool(undefined);
         showViewer(false);
         return () => {
             live.current = undefined;
@@ -285,8 +267,8 @@ export function useLineTraining(enabled: boolean, file: string, chapter: number)
         let cancelled = false;
         setLoaded(undefined);
         setError("");
-        Promise.all([loadDeck(scope), loadCheckpoint(scope), loadLinePreferences(scope)]).then(
-            ([cards, checkpoint, preferences]) => {
+        Promise.all([loadDeck(scope), loadLinePreferences(scope)]).then(
+            ([cards, preferences]) => {
                 if (!cancelled) {
                     if (preferences.settings) setStoredSettings(preferences.settings);
                     if (preferences.branch) {
@@ -299,7 +281,6 @@ export function useLineTraining(enabled: boolean, file: string, chapter: number)
                         });
                     }
                     setLoaded({ scope, cards });
-                    setSaved({ scope, checkpoint });
                     setNow(Date.now());
                 }
             },
@@ -324,95 +305,36 @@ export function useLineTraining(enabled: boolean, file: string, chapter: number)
             remaining: pool.filter((l) => l !== line),
         };
     }
-    function freeze(current: Session | undefined): Checkpoint | null {
-        if (!current) return null;
-        return {
-            version: 1,
-            current: current.run.line.id,
-            remaining: current.remaining.map((line) => line.id),
-            original: current.original.map((line) => line.id),
-            reviewed: current.reviewed,
-            missed: current.missed,
-            total: current.total,
-            number: current.number,
-            elapsed: Date.now() - current.started,
-            settings: current.settings,
-            anchor: current.anchorMoves,
-            branch: current.branch,
-        };
-    }
     const activeScope = useRef(scope);
     activeScope.current = enabled ? scope : "";
-    async function activate(next: Session, pool?: Line[]) {
-        if (starting.current || live.current || resetting.current) return;
-        starting.current = true;
-        try {
-            const snapshot = freeze(next)!;
-            await saveCheckpoint(scope, snapshot);
-            if (activeScope.current !== scope) return;
-            setSaved({ scope, checkpoint: snapshot });
-            setError("");
-            setBranchPool(pool);
-            setSummary(undefined);
-            showViewer(false);
-            selectStats(true);
-            update(next);
-        } catch {
-            if (activeScope.current === scope) setError("Could not save the session. Try again.");
-        } finally {
-            starting.current = false;
-        }
-    }
-    function newSession(
-        pool: Line[],
-        total: number,
-        config: Settings,
-        branchMoves = branch,
-        startMoves?: string[],
-        ids = scheduleIds,
-    ) {
-        if (!pool.length) return;
-        void activate(
-            {
-                ...pick(pool, config, ids),
-                scheduleIds: ids,
-                total,
-                number: 1,
-                correct: 0,
-                incorrect: 0,
-                streak: 0,
-                original: pool,
-                reviewed: [],
-                missed: [],
-                started: Date.now(),
-                settings: config,
-                branch: branchMoves,
-                anchorMoves:
-                    startMoves ??
-                    (catalog
-                        ? traceLinePath(catalog.root, anchor)
-                              .slice(1)
-                              .map((node) => node.san!)
-                        : []),
-            },
-            pool,
-        );
+
+    function newSession(pool: Line[], total: number, config: Settings, ids = scheduleIds) {
+        if (!pool.length || live.current || resetting.current) return;
+        setError("");
+        setSummary(undefined);
+        showViewer(false);
+        selectStats(true);
+        update({
+            ...pick(pool, config, ids),
+            scheduleIds: ids,
+            total,
+            number: 1,
+            original: pool,
+            reviewed: [],
+            missed: [],
+            started: Date.now(),
+            settings: config,
+        });
     }
     function start(
         all: boolean,
         individual?: Line,
-        branchRequest?: { lines: Line[]; dueOnly: boolean; path?: number[] },
+        branchRequest?: { lines: Line[]; dueOnly: boolean; path?: number[]; lineOnly?: boolean },
     ) {
         if (!enabled || !deck || live.current || resetting.current) return;
-        if (branchRequest && checkpoint) {
-            setError(
-                "Resume the saved session or start a new session before practising this branch.",
-            );
-            return;
-        }
         if (settings.start === "marked" && !marked && !individual) return;
         const branchLines =
-            branchRequest?.path && catalog && anchor.length
+            branchRequest?.path && catalog && anchor.length && !branchRequest.lineOnly
                 ? collectLines(catalog, side, anchor, "practice", branchRequest.path)
                 : branchRequest?.lines;
         const ids =
@@ -440,20 +362,12 @@ export function useLineTraining(enabled: boolean, file: string, chapter: number)
                   : activeLines.filter(
                         (line) => all || status(progressDeck.get(line.id)) !== "Practiced",
                     );
-        const branchMoves =
-            branchRequest?.path && catalog
-                ? traceLinePath(catalog.root, branchRequest.path)
-                      .slice(1)
-                      .map((node) => node.san!)
-                : branch;
         newSession(
             pool,
             all && !branchRequest?.dueOnly
                 ? pool.length
                 : Math.min(pool.length, settings.limit || pool.length),
             settings,
-            branchMoves,
-            undefined,
             ids,
         );
     }
@@ -468,7 +382,6 @@ export function useLineTraining(enabled: boolean, file: string, chapter: number)
     function finish(current: Session, next?: Session) {
         update(next);
         if (!next) {
-            setBranchPool(undefined);
             setSummary({ ...current, ended: Date.now() });
         }
     }
@@ -479,9 +392,6 @@ export function useLineTraining(enabled: boolean, file: string, chapter: number)
             ...current,
             pending: undefined,
             error: undefined,
-            correct: current.correct + Number(!lastFailed),
-            incorrect: current.incorrect + Number(lastFailed),
-            streak: lastFailed ? 0 : current.streak + 1,
             reviewed: [...new Set([...current.reviewed, current.run.line.id])],
             missed: lastFailed
                 ? [...new Set([...current.missed, current.run.line.id])]
@@ -491,10 +401,9 @@ export function useLineTraining(enabled: boolean, file: string, chapter: number)
             recorded,
             new Map(progressDeck).set(current.run.line.id, result.entry),
         );
-        const snapshot = freeze(next);
         update(pending);
         try {
-            await saveReview(scope, result, snapshot);
+            await saveReview(scope, result);
         } catch (cause) {
             if (live.current === pending) update({ ...pending, error: String(cause) });
             return;
@@ -504,80 +413,10 @@ export function useLineTraining(enabled: boolean, file: string, chapter: number)
                 ? { scope, cards: new Map(old.cards).set(result.record.id, result.entry) }
                 : old,
         );
-        if (activeScope.current === scope) setSaved({ scope, checkpoint: snapshot ?? undefined });
         if (live.current !== pending) return;
         setNow(Date.now());
         if (current.run.phase === "failed") update({ ...recorded, nextAfterFailure: next });
         else finish(recorded, next);
-    }
-    function resume() {
-        if (!checkpoint || !catalog || !deck || live.current) return;
-        const paths = new Map<string, Line>();
-        try {
-            if (checkpoint.version !== 1) throw new Error();
-            for (const id of new Set([
-                checkpoint.current,
-                ...checkpoint.original,
-                ...checkpoint.remaining,
-            ])) {
-                const found = savedLine(catalog, side, id);
-                if (!found) throw new Error();
-                paths.set(id, found);
-            }
-            function resolvePath(moves: string[]) {
-                let node = catalog!.root;
-                return moves.map((move) => {
-                    const child = node.children.findIndex((entry) => entry.san === move);
-                    if (child < 0) throw new Error();
-                    node = node.children[child];
-                    return child;
-                });
-            }
-            resolvePath(checkpoint.branch ?? []);
-            const startPath = resolvePath(checkpoint.anchor);
-            if (
-                checkpoint.settings.start === "marked" &&
-                JSON.stringify(startPath) !== JSON.stringify(marked ? configuredMark : beginning)
-            )
-                throw new Error();
-            saveBranch(checkpoint.branch ?? []);
-            if (checkpoint.settings.start === "current")
-                setCurrentStart({ scope, path: startPath });
-            setSettings(checkpoint.settings);
-            const line = paths.get(checkpoint.current)!;
-            const original = checkpoint.original.map((id) => paths.get(id)!);
-            const ids = sharedSchedules(
-                collectLines(catalog, side, startPath),
-                original,
-                deck,
-                checkpoint.settings.mergeTransposed !== false,
-            );
-            void activate(
-                {
-                    run: begin(line, side),
-                    scheduleId: ids.get(line.id) ?? line.id,
-                    scheduleIds: ids,
-                    remaining: checkpoint.remaining.map((id) => paths.get(id)!),
-                    original,
-                    total: checkpoint.total,
-                    number: checkpoint.number,
-                    reviewed: checkpoint.reviewed,
-                    missed: checkpoint.missed,
-                    started: Date.now() - checkpoint.elapsed,
-                    settings: checkpoint.settings,
-                    branch: checkpoint.branch,
-                    anchorMoves: checkpoint.anchor,
-                    correct: 0,
-                    incorrect: 0,
-                    streak: 0,
-                },
-                original,
-            );
-        } catch {
-            setError(
-                "This saved session no longer matches the repertoire. Start a new session to continue.",
-            );
-        }
     }
     function repeat(missed: boolean) {
         if (!summary) return;
@@ -588,8 +427,6 @@ export function useLineTraining(enabled: boolean, file: string, chapter: number)
             pool,
             missed ? pool.length : summary.total,
             summary.settings,
-            summary.branch,
-            summary.anchorMoves,
             summary.scheduleIds,
         );
     }
@@ -614,7 +451,7 @@ export function useLineTraining(enabled: boolean, file: string, chapter: number)
         return { count: await countResetLines(file, branchScope, matches), branchScope, matches };
     }
     async function changeProgress(edit: () => Promise<unknown>) {
-        if (live.current || resetting.current || starting.current) return;
+        if (live.current || resetting.current) return;
         resetting.current = true;
         try {
             await edit();
@@ -729,23 +566,6 @@ export function useLineTraining(enabled: boolean, file: string, chapter: number)
         error,
         session,
         summary,
-        checkpoint,
-        resume,
-        discardCheckpoint: async () => {
-            if (live.current || starting.current) return;
-            starting.current = true;
-            try {
-                await saveCheckpoint(scope, null);
-                if (activeScope.current === scope) {
-                    setSaved({ scope });
-                    setError("");
-                }
-            } catch {
-                setError("Could not remove the unfinished session. Try again.");
-            } finally {
-                starting.current = false;
-            }
-        },
         repeat,
         finishSummary: () => setSummary(undefined),
         resetPreview,
@@ -760,35 +580,21 @@ export function useLineTraining(enabled: boolean, file: string, chapter: number)
         hint,
         rate,
         stop: () => {
-            if (session?.pending && !session.error) return;
-            if (session && !session.pending && session.run.phase !== "failed") {
-                const snapshot = freeze(session)!;
-                setSaved({ scope, checkpoint: snapshot });
-                void saveCheckpoint(scope, snapshot).catch(() =>
-                    setError("Could not update the saved session."),
-                );
-            }
+            if (live.current?.pending && !live.current.error) return;
             update();
-            setBranchPool(undefined);
+            setViewedMove(undefined);
         },
-        retrySave: () => session?.pending && void persist(session, session.pending),
+        retrySave: () => {
+            if (session?.pending && session.error && session === live.current)
+                void persist(session, session.pending);
+        },
         retry: () => {
             if (session && session === live.current && !session.pending) {
-                const next = {
+                update({
                     ...session,
                     run: begin(session.run.line, side),
                     nextAfterFailure: undefined,
-                };
-                const snapshot = freeze(next)!;
-                void saveCheckpoint(scope, snapshot).then(
-                    () => {
-                        if (live.current === session) {
-                            setSaved({ scope, checkpoint: snapshot });
-                            update(next);
-                        }
-                    },
-                    () => setError("Could not save the retry. Try again."),
-                );
+                });
             }
         },
         next: () => {

@@ -140,6 +140,7 @@ function BoardAnalysis() {
     dueOnly: boolean;
     path: number[];
     selectOnly: boolean;
+    lineOnly: boolean;
   }>();
   const atomStore = useJotaiStore();
   const chapter = getTabGameNumber(currentTab);
@@ -238,6 +239,7 @@ function BoardAnalysis() {
         dueOnly: action === "due",
         path,
         selectOnly: action === "scope",
+        lineOnly: action === "line",
       });
       setCurrentTabSelected("practice");
       setPracticeTabSelected("train");
@@ -374,6 +376,8 @@ function BoardAnalysis() {
                         close={() => setExplorerOpen(false)}
                         activate={activate}
                         trainingPath={trainer.selectedBranch}
+                        trainingAnchor={trainer.anchor}
+                        trainingDeck={trainer.deck}
                         clearTrainingScope={() => trainer.selectBranch([], false)}
                         training
                       />

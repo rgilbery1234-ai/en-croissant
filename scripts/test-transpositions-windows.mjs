@@ -257,6 +257,7 @@ async function verify() {
       relaunch,
       work,
       report,
+      output,
     });
     return;
   }
@@ -582,7 +583,7 @@ function closeChessora(pid) {
 
 try {
   await verify();
-  if (trainingRepertoire || refinement || report.version === "0.16.9")
+  if (trainingRepertoire || refinement || ["0.16.9", "0.16.14"].includes(report.version))
     closeChessora(report.hardware.pid);
 } catch (error) {
   report.error = error.stack;

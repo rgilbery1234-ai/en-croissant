@@ -1,7 +1,7 @@
 import { type Color, makeUci } from "chessops";
 import type { RepertoireIndex } from "@/utils/repertoireIndex";
 import type { TreeNode } from "@/utils/treeReducer";
-import type { Deck } from "./lines";
+import type { Deck, Line } from "./lines";
 
 type PositionIndex = Pick<RepertoireIndex, "keysByFen" | "positions">;
 
@@ -79,4 +79,27 @@ export function groupLineSchedules<T extends { id: string }>(
     // Alternatives stay archived in the original schedule store. Neither
     // switching modes nor grouping overwrites their schedules or review logs.
     return [...groups.values()];
+}
+
+export function sharedSchedules(
+    repertoire: Line[],
+    pool: Line[],
+    deck: Deck | undefined,
+    merge: boolean,
+) {
+    if (!merge || !deck || repertoire === pool) return new Map<string, string>();
+    const ids = new Map<string, string>();
+    const candidates = [
+        ...new Map([...repertoire, ...pool].map((line) => [line.id, line])).values(),
+    ];
+    for (const { line, alternatives } of groupLineSchedules(
+        candidates,
+        deck,
+        true,
+        (line) => line.transpositionKey,
+    )) {
+        if (!deck.has(line.id)) continue;
+        for (const alternative of alternatives) ids.set(alternative.id, line.id);
+    }
+    return ids;
 }

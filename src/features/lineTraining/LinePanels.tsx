@@ -18,9 +18,18 @@ import {
 } from "@mantine/core";
 import { useAtomValue } from "jotai";
 import { useHotkeys } from "react-hotkeys-hook";
+import { useTranslation } from "react-i18next";
+import {
+  PracticeAllButton,
+  PracticeFeedbackHeading,
+  PracticeFeedbackPanel,
+  PracticeProgress,
+  PracticeStartButton,
+  QualityRatingPanel,
+} from "@/components/panels/practice/PracticePresentation";
 import { MoveNavigation } from "@/components/common/MoveControls";
 import { keyMapAtom } from "@/state/keybinds";
-import { IconBook, IconBulb, IconRoute, IconSettings } from "@tabler/icons-react";
+import { IconBulb, IconRoute, IconSettings } from "@tabler/icons-react";
 import {
   lazy,
   memo,
@@ -33,7 +42,7 @@ import {
   useState,
 } from "react";
 import classes from "./LinePanels.module.css";
-import { type Line, lineText, type Settings, sideToMove, status } from "./lines";
+import { type Line, lineText, type Settings, status } from "./lines";
 import { playedMoveRows } from "./presentation";
 import { loadLogs, type Review } from "./storage";
 import type { LineTraining } from "./useLineTraining";
@@ -47,27 +56,17 @@ function LineStats({ trainer }: Props) {
   const completed = stats.Due + stats.Practiced;
   const progress = lines.length ? Math.round((100 * completed) / lines.length) : 0;
   return (
-    <Stack gap={5}>
-      <Group justify="space-between">
-        <Text size="xs" fw={500}>
-          Progress (lines)
-        </Text>
-        <Text size="xs" c="dimmed">
-          {completed} / {lines.length} · {progress}%
-        </Text>
-      </Group>
-      <Progress size={7} value={progress} aria-label="Line deck progress" />
-      <SimpleGrid cols={3} spacing="xs" className={classes.progressCounts}>
-        {(["Practiced", "Due", "Unseen"] as const).map((label) => (
-          <Text key={label} component="div" size="xs" c="dimmed">
-            {label}
-            <Text component="div" size="sm" c="bright" fw={600}>
-              {stats[label]}
-            </Text>
-          </Text>
-        ))}
-      </SimpleGrid>
-    </Stack>
+    <PracticeProgress
+      label="Progress (lines)"
+      ariaLabel="Line deck progress"
+      progressText={`${completed} / ${lines.length} · ${progress}%`}
+      stats={{
+        practiced: stats.Practiced,
+        due: stats.Due,
+        unseen: stats.Unseen,
+        total: lines.length,
+      }}
+    />
   );
 }
 
@@ -262,62 +261,21 @@ export function LineStart({
       )}
       {deck && <LineStats trainer={trainer} />}
       {error && <Alert color="red">{error}</Alert>}
-      {trainer.checkpoint ? (
-        <Stack gap={5} py={4}>
-          <Group justify="space-between" wrap="nowrap">
-            <Text size="sm" fw={600}>
-              Unfinished session
-            </Text>
-            <Text size="xs" c="dimmed">
-              Line {trainer.checkpoint.number} of {trainer.checkpoint.total}
-            </Text>
-          </Group>
-          {!!trainer.checkpoint.branch?.length && (
-            <Text size="xs" c="dimmed">
-              {trainer.checkpoint.branch.join(" ")}
-            </Text>
-          )}
-          <Group gap="xs" wrap="nowrap">
-            <Button size="sm" flex={1} disabled={!deck} onClick={trainer.resume}>
-              Resume session
-            </Button>
-            <Button size="sm" variant="default" onClick={() => void trainer.discardCheckpoint()}>
-              Start new session
-            </Button>
-          </Group>
-        </Stack>
-      ) : (
-        <Group className={classes.startRow} gap="xs" wrap="nowrap">
-          <Button
-            variant="filled"
-            flex={1}
-            size="sm"
-            leftSection={<IconRoute size={18} />}
-            justify="space-between"
-            disabled={!deck || !due || (settings.start === "marked" && !marked)}
-            onClick={() => trainer.start(false)}
-            rightSection={
-              <Text component="span" size="xs" fw={500} className={classes.startCount}>
-                {due}
-              </Text>
-            }
-          >
-            Start Line Practice
-          </Button>
-          <Button
-            variant="light"
-            color="gray"
-            size="sm"
-            leftSection={<IconBook size={16} />}
-            disabled={!deck || !lines.length || (settings.start === "marked" && !marked)}
-            aria-label="Practise All Lines"
-            title="Practise All Lines"
-            onClick={() => trainer.start(true)}
-          >
-            All
-          </Button>
-        </Group>
-      )}
+      <Group className={classes.startRow} gap="xs" wrap="nowrap">
+        <PracticeStartButton
+          icon={<IconRoute size={20} />}
+          count={due}
+          disabled={!deck || !due || (settings.start === "marked" && !marked)}
+          onClick={() => trainer.start(false)}
+        >
+          Start Line Practice
+        </PracticeStartButton>
+        <PracticeAllButton
+          label="Practise All Lines"
+          disabled={!deck || !lines.length || (settings.start === "marked" && !marked)}
+          onClick={() => trainer.start(true)}
+        />
+      </Group>
       {(!deck || !lines.length) && !error && (
         <Text size="xs" c="dimmed" role="status">
           {!deck ? "Loading line progress…" : "No saved responses from this position."}
@@ -467,141 +425,161 @@ function ResetLines({ trainer, close }: Props & { close: () => void }) {
   );
 }
 
-export function LineSession({ trainer, children }: Props & { children: ReactNode }) {
-  const session = trainer.session!;
-  const { run, pending, error } = session;
+export function LineSession({ trainer }: Props) {
+  const { t } = useTranslation();
+  const { run, pending, error, number, total } = trainer.session!;
   const mistake = run.feedback ?? run.mistakes.at(-1);
   const failed = run.phase === "failed";
-  const number = session.number;
   const completed = number - 1;
-  const progress = Math.round((100 * completed) / session.total);
-  const title = error
-    ? "Review could not be saved"
-    : failed
-      ? run.ply === run.line.path.length
-        ? "Completed with help"
-        : "Line failed"
-      : run.phase === "rate"
-        ? "Line complete"
-        : run.phase === "opponent"
-          ? "Opponent to move"
-          : run.feedback
-            ? "Try again"
-            : "Your move";
-  const detail =
-    (failed || run.feedback) && mistake
-      ? `Expected ${mistake.expected}, you played ${mistake.played}.`
-      : run.hint ||
-        (run.phase === "user"
-          ? `Find the continuation for ${sideToMove(run.line.nodes[run.ply]) === "white" ? "White" : "Black"}.`
-          : undefined);
+  const progress = Math.round((100 * completed) / total);
   const panel = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const container = panel.current?.closest('[role="tabpanel"]');
     if (container) container.scrollTop = 0;
   }, []);
   return (
-    <div ref={panel} className={classes.session} data-line-phase={run.phase}>
-      <Group justify="space-between" wrap="nowrap" className={classes.sessionHeader}>
-        <Text size="xs" c="dimmed">
-          Line {number} of {session.total}
-        </Text>
+    <Stack ref={panel} gap="xs" data-line-phase={run.phase}>
+      <LineStats trainer={trainer} />
+      <Group justify="space-between" align="start" wrap="nowrap">
+        <Stack gap={2} miw={0}>
+          <Text size="xs" c="dimmed">
+            Line {number} of {total}
+          </Text>
+          <Suspense
+            fallback={
+              <Text fw={600} size="sm">
+                Line practice
+              </Text>
+            }
+          >
+            <LineOpening positions={run.line.nodes} ply={run.ply} />
+          </Suspense>
+        </Stack>
         <Button
-          size="compact-sm"
-          variant="subtle"
+          size="compact-xs"
+          variant="light"
           color="red"
           onClick={trainer.stop}
           disabled={!!pending && !error}
         >
-          Stop practice
+          {t("Common.Stop")}
         </Button>
       </Group>
 
-      <Suspense
-        fallback={
-          <Text className={classes.opening} fw={600} size="sm">
-            Line practice
-          </Text>
-        }
-      >
-        <LineOpening positions={run.line.nodes} ply={run.ply} />
-      </Suspense>
-
-      <div className={classes.sessionBody}>
-        <div role="status">
-          <Text
-            key={title}
-            component="h3"
-            className={classes.promptTitle}
-            c={failed || error ? "red" : undefined}
-          >
-            {title}
-          </Text>
-          <Text size="sm" c="dimmed">
-            {pending ? "Saving review…" : error || detail || (failed ? "Rated Again" : undefined)}
-          </Text>
-          {!pending &&
-            !error &&
-            ((failed && detail) ||
-              (run.phase === "user" && (run.assisted || run.mistakes.length > 0))) && (
-              <Text size="xs" c="dimmed">
-                {failed ? "Rated Again" : "This attempt will be rated Again."}
+      <div data-line-actions>
+        {run.phase === "rate" && run.ratings && !pending ? (
+          <QualityRatingPanel
+            heading="Line complete"
+            onRate={trainer.rate}
+            times={{
+              1: run.ratings[1].card.due,
+              2: run.ratings[2].card.due,
+              3: run.ratings[3].card.due,
+              4: run.ratings[4].card.due,
+            }}
+          />
+        ) : (
+          <PracticeFeedbackPanel>
+            {error ? (
+              <Stack gap="xs" align="center">
+                <PracticeFeedbackHeading tone="red">
+                  Review could not be saved
+                </PracticeFeedbackHeading>
+                <Text size="sm" c="dimmed">
+                  {error}
+                </Text>
+                <Button size="sm" variant="light" onClick={trainer.retrySave}>
+                  Retry save
+                </Button>
+              </Stack>
+            ) : pending ? (
+              <Text ta="center" size="sm" c="dimmed" role="status">
+                Saving review…
               </Text>
+            ) : failed ? (
+              <Stack gap="xs" align="center">
+                <PracticeFeedbackHeading tone="red">
+                  {run.ply === run.line.path.length ? "Completed with help" : "Line failed"}
+                </PracticeFeedbackHeading>
+                {mistake && (
+                  <Text size="sm" c="dimmed">
+                    Expected {mistake.expected}, you played {mistake.played}.
+                  </Text>
+                )}
+                <Text size="xs" c="dimmed">
+                  Rated Again
+                </Text>
+                <Group gap="xs" justify="center">
+                  <Button variant="default" size="sm" onClick={trainer.retry}>
+                    Retry line
+                  </Button>
+                  <Button variant="light" size="sm" onClick={trainer.next}>
+                    {number < total ? "Next line" : "Finish"}
+                  </Button>
+                </Group>
+              </Stack>
+            ) : (
+              <Stack gap="xs" align="center">
+                {run.feedback && (
+                  <PracticeFeedbackHeading tone="red">Try again</PracticeFeedbackHeading>
+                )}
+                <Group gap="xs" justify="center">
+                  <Text ta="center" size="sm" c="dimmed" role="status">
+                    {run.phase === "opponent"
+                      ? "Opponent to move"
+                      : t("Board.Practice.MakeYourMove")}
+                  </Text>
+                  <Button
+                    variant="light"
+                    size="compact-xs"
+                    leftSection={<IconBulb size={14} />}
+                    disabled={run.phase !== "user"}
+                    onClick={() => trainer.hint(false)}
+                  >
+                    Tip
+                  </Button>
+                  <Button
+                    variant="light"
+                    size="compact-xs"
+                    disabled={run.phase !== "user"}
+                    onClick={() => trainer.hint(true)}
+                  >
+                    Solution
+                  </Button>
+                </Group>
+                {run.feedback && mistake && (
+                  <Text size="sm" c="dimmed">
+                    Expected {mistake.expected}, you played {mistake.played}.
+                  </Text>
+                )}
+                {run.hint && (
+                  <Text size="sm" c="dimmed" role="status">
+                    {run.hint}
+                  </Text>
+                )}
+                {(run.assisted || run.mistakes.length > 0) && (
+                  <Text size="xs" c="dimmed">
+                    This attempt will be rated Again.
+                  </Text>
+                )}
+              </Stack>
             )}
-        </div>
-
-        <div className={classes.sessionActions} data-line-actions>
-          {error ? (
-            <Button size="compact-sm" variant="light" onClick={trainer.retrySave}>
-              Retry save
-            </Button>
-          ) : pending ? null : run.phase === "rate" ? (
-            children
-          ) : failed ? (
-            <Group gap="xs" justify="center">
-              <Button variant="default" size="compact-md" onClick={trainer.retry}>
-                Retry line
-              </Button>
-              <Button variant="light" size="compact-md" onClick={trainer.next}>
-                {session.remaining.length && number < session.total ? "Next line" : "Finish"}
-              </Button>
-            </Group>
-          ) : (
-            <Group gap="xs" justify="center">
-              <Button
-                variant="default"
-                size="compact-md"
-                leftSection={<IconBulb size={15} />}
-                disabled={run.phase !== "user"}
-                onClick={() => trainer.hint(false)}
-              >
-                Tip
-              </Button>
-              <Button
-                variant="light"
-                size="compact-md"
-                disabled={run.phase !== "user"}
-                onClick={() => trainer.hint(true)}
-              >
-                Solution
-              </Button>
-            </Group>
-          )}
-        </div>
+          </PracticeFeedbackPanel>
+        )}
       </div>
 
-      <Stack gap={5} className={classes.sessionProgress}>
+      <Stack gap={4}>
         <Group justify="space-between" wrap="nowrap">
           <Text size="xs" fw={500}>
             Session progress
           </Text>
           <Text size="xs" c="dimmed">
-            {completed} / {session.total} · {progress}%
+            {completed} / {total} · {progress}%
           </Text>
         </Group>
-        <Progress size={7} value={progress} aria-label="Line session progress" />
+        <Progress size="sm" value={progress} aria-label="Line session progress" />
       </Stack>
-    </div>
+    </Stack>
   );
 }
 

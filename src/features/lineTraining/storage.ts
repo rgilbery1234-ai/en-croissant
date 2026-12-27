@@ -20,7 +20,20 @@ function open() {
             );
             db.createObjectStore("reviews", { autoIncrement: true }).createIndex("scope", "scope");
         };
-        request.onsuccess = () => resolve(request.result);
+        request.onsuccess = () => {
+            const db = request.result;
+            // v0.16.13 stored unfinished queues under this reserved scope.
+            // Keep the schema version and leave every other record untouched.
+            const cards = db.transaction("cards", "readwrite").objectStore("cards");
+            const obsolete = cards.index("scope").openKeyCursor("line-session-checkpoints-v1");
+            obsolete.onsuccess = () => {
+                const cursor = obsolete.result;
+                if (!cursor) return;
+                cards.delete(cursor.primaryKey);
+                cursor.continue();
+            };
+            resolve(db);
+        };
         request.onerror = () => {
             database = undefined;
             reject(request.error);
@@ -71,11 +84,7 @@ export async function loadRecentMisses(scope: string, limit = 30) {
     });
 }
 
-export async function saveReview(
-    scope: string,
-    { entry, record }: Review,
-    checkpoint?: Checkpoint | null,
-) {
+export async function saveReview(scope: string, { entry, record }: Review) {
     const db = await open();
     return new Promise<void>((resolve, reject) => {
         const tx = db.transaction(["cards", "reviews"], "readwrite");
@@ -91,7 +100,6 @@ export async function saveReview(
             }
             cards.put({ scope, id: record.id, entry });
             tx.objectStore("reviews").add({ ...record, scope });
-            if (checkpoint !== undefined) writeCheckpoint(cards, scope, checkpoint);
         };
     });
 }
@@ -195,40 +203,6 @@ export function resetLineProgress(
                 done(undefined);
             }),
         );
-    });
-}
-
-export type Checkpoint = {
-    version: 1;
-    current: string;
-    remaining: string[];
-    original: string[];
-    reviewed: string[];
-    missed: string[];
-    total: number;
-    number: number;
-    elapsed: number;
-    branch?: string[];
-    settings: import("./lines").Settings;
-    anchor: string[];
-};
-const checkpointScope = "line-session-checkpoints-v1";
-function writeCheckpoint(cards: IDBObjectStore, scope: string, checkpoint: Checkpoint | null) {
-    if (checkpoint) cards.put({ scope: checkpointScope, id: scope, checkpoint });
-    else cards.delete([checkpointScope, scope]);
-}
-export async function loadCheckpoint(scope: string) {
-    const db = await open();
-    return new Promise<Checkpoint | undefined>((resolve, reject) => {
-        const request = db.transaction("cards").objectStore("cards").get([checkpointScope, scope]);
-        request.onsuccess = () => resolve(request.result?.checkpoint);
-        request.onerror = () => reject(request.error);
-    });
-}
-export function saveCheckpoint(scope: string, checkpoint: Checkpoint | null) {
-    return editLineProgress<void>((cards, _reviews, done) => {
-        writeCheckpoint(cards, scope, checkpoint);
-        done(undefined);
     });
 }
 

@@ -118,7 +118,7 @@ describe("repertoire explorer", () => {
             tree.headers.orientation = side;
             const model = indexChapter({ ...tree, openings });
             const branch = model.byPath.get("0,0,0,0,0,0")!;
-            const pool = branchLines(tree.root, model, branch);
+            const pool = branchLines(model, branch);
             const shared = collectLines(lineCatalog(tree.root), side, [], "viewer");
             expect(pool).toHaveLength(side === "white" ? 2 : 1);
             for (const line of pool) {
@@ -129,6 +129,26 @@ describe("repertoire explorer", () => {
             expect(model.leaves[1].manual).toBe(side === "black");
         },
     );
+
+    it("reports the same eligible marked-start continuations as the practice queue", () => {
+        const tree = fixture([
+            "Nf3 d5 g3 Nf6 Bg2",
+            "g3 d5 Nf3 Nf6 Bg2 e6 O-O Be7 d3",
+            "g3 d5 Nf3 Nf6 Bg2 c5 O-O Nc6 d3",
+        ]);
+        tree.headers.start = [0, 0, 0, 0];
+        const model = indexChapter({ ...tree, openings });
+        const eligible = branchLines(model, model.tree, false, model.markedStart);
+        expect(eligible).toHaveLength(2);
+        expect(eligible.map((line) => line.id)).toEqual(
+            collectLines(lineCatalog(tree.root), "white", tree.headers.start).map(
+                (line) => line.id,
+            ),
+        );
+        expect(model.leaves).toHaveLength(3);
+        const short = model.leaves[0];
+        expect(branchLines(model, short, true, model.markedStart)).toHaveLength(1);
+    });
 
     it("reuses the chapter index with no tree edits and invalidates edited notes", () => {
         const tree = fixture(sequences);
@@ -216,7 +236,7 @@ describe("simplified opening hierarchy", () => {
         const projectedLeaves = subtree(outline).filter((row) => row.entry.lineId);
         expect(projectedLeaves.map((row) => row.entry)).toEqual(model.leaves);
         const wrapper = model.byPath.get("0,0,0")!;
-        expect(branchLines(tree.root, model, wrapper)).not.toHaveLength(0);
+        expect(branchLines(model, wrapper)).not.toHaveLength(0);
         const named = simplifiedHierarchy(model, {
             customName: (entry) => (entry === wrapper ? "My French fork" : undefined),
         });
@@ -237,7 +257,7 @@ describe("simplified opening hierarchy", () => {
         const rows = subtree(outline);
         expect(rows.find((row) => row.entry === named)?.name).toBe("My French checkpoint");
         expect(rows.some((row) => row.entry === revealed)).toBe(true);
-        const ids = (entry: Entry) => branchLines(tree.root, model, entry).map((line) => line.id);
+        const ids = (entry: Entry) => branchLines(model, entry).map((line) => line.id);
         expect(ids(named)).toEqual(ids(model.tree));
         expect(ids(revealed)).toEqual(ids(model.tree));
         expect(model.byId.get(named.id)).toBe(named);

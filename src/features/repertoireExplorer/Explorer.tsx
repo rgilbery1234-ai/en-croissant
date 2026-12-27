@@ -34,8 +34,8 @@ import { useHotkeys } from "react-hotkeys-hook";
 import { useStore } from "zustand";
 import type { FileMetadata } from "@/components/files/file";
 import { TreeStateContext } from "@/components/common/TreeStateContext";
-import { type Deck, status } from "@/features/lineTraining/lines";
-import { groupLineSchedules } from "@/features/lineTraining/transpositions";
+import { type Deck, type Line, status } from "@/features/lineTraining/lines";
+import { groupLineSchedules, sharedSchedules } from "@/features/lineTraining/transpositions";
 import { linePreferences } from "@/features/lineTraining/useLineTraining";
 import { deckKey, loadDeck, loadRecentMisses } from "@/features/lineTraining/storage";
 import { keyMapAtom } from "@/state/keybinds";
@@ -82,6 +82,7 @@ const filters = [
 ];
 const views = ["Variations", "Bookmarks", "Recent study", "Recent misses"];
 const emptyChapters: Source[] = [];
+const beginning: number[] = [];
 
 export default function Explorer({
   file,
@@ -91,6 +92,8 @@ export default function Explorer({
   close,
   activate,
   trainingPath,
+  trainingAnchor,
+  trainingDeck,
   training,
   clearTrainingScope,
 }: {
@@ -100,6 +103,8 @@ export default function Explorer({
   focusSearch: boolean;
   close: () => void;
   trainingPath?: number[];
+  trainingAnchor?: number[];
+  trainingDeck?: Deck;
   training?: boolean;
   clearTrainingScope?: () => void;
   activate: (
@@ -110,10 +115,15 @@ export default function Explorer({
     prepare: (tree: TreeState) => { path: number[]; lines: ReturnType<typeof branchLines> },
   ) => Promise<void>;
 }) {
-  const merge = useAtomValue(linePreferences).mergeTransposed !== false;
+  const { mergeTransposed, start } = useAtomValue(linePreferences);
+  const merge = mergeTransposed !== false;
   const store = useContext(TreeStateContext)!;
   const root = useStore(store, (s) => s.root);
   const headers = useStore(store, (s) => s.headers);
+  const boardAnchor = useStore(store, (s) =>
+    start === "current" && !trainingAnchor ? s.position : beginning,
+  );
+  const currentAnchor = trainingAnchor ?? boardAnchor;
   const current = useMemo(() => indexChapter({ root, headers, openings }), [root, headers]);
   const [hierarchyMode, setHierarchyMode] = useAtom(hierarchyModeAtom);
   const [allPrefs, save] = useAtom(explorerPreferences);
@@ -249,7 +259,7 @@ export default function Explorer({
     sourceFile.path === file.path ? prefs : (allPrefs[sourceFile.path] ?? emptyPreferences);
   const scopedChapters =
     scope !== "chapter" && loaded?.path === sourceFile.path ? loaded.chapters : emptyChapters;
-  const currentDeck = deck?.key === deckId ? deck.cards : undefined;
+  const currentDeck = trainingDeck ?? (deck?.key === deckId ? deck.cards : undefined);
   useEffect(() => {
     if (scope !== "file") return;
     // Keep edits to the live chapter when switching to a different chapter
@@ -506,6 +516,26 @@ export default function Explorer({
     return details;
   }, [rows, sourcePrefs.names]);
 
+  function anchorFor(model: Chapter, path: number[], liveChapter: boolean) {
+    if (start === "marked") return model.markedStart?.length ? model.markedStart : undefined;
+    if (start === "current") return liveChapter ? currentAnchor : path;
+    return beginning;
+  }
+
+  const eligiblePool = useMemo(() => {
+    const pools = new WeakMap<Entry, WeakMap<number[], Line[]>>();
+    return (model: Chapter, entry: Entry, anchor: number[]) => {
+      let byAnchor = pools.get(entry);
+      if (!byAnchor) pools.set(entry, (byAnchor = new WeakMap()));
+      let lines = byAnchor.get(anchor);
+      if (!lines) {
+        lines = branchLines(model, entry, false, anchor);
+        byAnchor.set(anchor, lines);
+      }
+      return lines;
+    };
+  }, []);
+
   const trainingCounts = useMemo(() => {
     type Counts = { eligible: number; due: number; practised: number };
     const cache = new WeakMap<Source, Map<Entry, Counts>>();
@@ -518,27 +548,35 @@ export default function Explorer({
       }
       const cached = countsByEntry.get(entry);
       if (cached) return cached;
-      const pool = model.leaves
-        .slice(entry.start, entry.end)
-        .flatMap((leaf) =>
-          leaf.lineId && leaf.lastAlternate < entry.path.length ? [{ id: leaf.lineId, leaf }] : [],
-        );
-      const groups = groupLineSchedules(
-        pool,
-        deck ?? new Map(),
-        merge,
-        (line) => line.leaf.transpositionKey,
+      const anchor = anchorFor(
+        model,
+        entry.path,
+        sourceFile.path === file.path && source.chapter === chapter,
       );
-      const counts = { eligible: groups.length, due: 0, practised: 0 };
-      for (const { line } of groups) {
-        const state = status(deck?.get(line.id), now);
-        if (state === "Due") counts.due++;
-        if (state === "Practiced") counts.practised++;
+      const counts = { eligible: 0, due: 0, practised: 0 };
+      if (anchor) {
+        const pool = eligiblePool(model, entry, anchor);
+        const groups = groupLineSchedules(
+          pool,
+          deck ?? new Map(),
+          merge,
+          (line) => line.transpositionKey,
+        );
+        let schedules: Map<string, string> | undefined;
+        if (merge && deck?.size && entry.path.length && groups.length) {
+          schedules = sharedSchedules(eligiblePool(model, model.tree, anchor), pool, deck, true);
+        }
+        counts.eligible = groups.length;
+        for (const { line } of groups) {
+          const state = status(deck?.get(schedules?.get(line.id) ?? line.id), now);
+          if (state === "Due") counts.due++;
+          if (state === "Practiced") counts.practised++;
+        }
       }
       countsByEntry.set(entry, counts);
       return counts;
     };
-  }, [merge, now]);
+  }, [merge, now, start, currentAnchor, sourceFile.path, file.path, chapter, eligiblePool]);
 
   const list = useVirtualizer({
     count: rows.length,
@@ -580,9 +618,17 @@ export default function Explorer({
         const fresh = model.byId.get(entry.id);
         if (!fresh)
           throw new Error("The saved position changed. Reload this repertoire and try again.");
+        const anchor = anchorFor(
+          model,
+          fresh.path,
+          sourceFile.path === file.path && source.chapter === chapter,
+        );
         return {
           path: fresh.path,
-          lines: action === "study" ? [] : branchLines(root, model, fresh, action === "line"),
+          lines:
+            action !== "study" && anchor
+              ? branchLines(model, fresh, action === "line", anchor)
+              : [],
         };
       });
       if (action === "study") {

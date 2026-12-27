@@ -2,7 +2,7 @@ import { INITIAL_FEN, makeFen } from "chessops/fen";
 import { makeSan, parseSan } from "chessops/san";
 import { describe, expect, it } from "vitest";
 import { positionFromFen } from "@/utils/chessops";
-import { createNode, defaultTree } from "@/utils/treeReducer";
+import { createNode, defaultTree, getNodeAtPath } from "@/utils/treeReducer";
 import {
     begin,
     chooseLine,
@@ -83,6 +83,117 @@ describe("saved line selection", () => {
         const black = collectLines(tree, "black", [1, 0, 0, 0]);
         expect(black.map((l) => lineText(l, undefined, l.start))).toEqual(["3.Bg2 e6"]);
     });
+    it.each([
+        {
+            side: "white",
+            short: "Nf3 d5 g3 Nf6 Bg2",
+            long: [
+                "g3 d5 Nf3 Nf6 Bg2 e6 O-O Be7 d3",
+                "g3 d5 Nf3 Nf6 Bg2 e6 O-O c5 d3",
+                "g3 d5 Nf3 Nf6 Bg2 c5 O-O Nc6 d3",
+            ],
+        },
+        {
+            side: "black",
+            short: "Nf3 Nf6 g3 d5 Bg2 e6",
+            long: [
+                "Nf3 d5 g3 Nf6 Bg2 e6 O-O Be7 d3 O-O",
+                "Nf3 d5 g3 Nf6 Bg2 e6 O-O Be7 h3 O-O",
+                "Nf3 d5 g3 Nf6 Bg2 e6 d3 Be7 O-O O-O",
+            ],
+        },
+    ] as const)(
+        "trains all continuations at nested transposed forks as $side",
+        ({ side, short, long }) => {
+            const tree = fixture([short, ...long]);
+            const before = JSON.stringify(tree.root);
+            const marked = [0, 0, 0, 0];
+            const fromAnchor = collectLines(tree, side, marked);
+            expect(fromAnchor).toHaveLength(3);
+            const listedShort = collectLines(tree, side, marked, "viewer").find(
+                (line) => line.path.length === short.split(" ").length,
+            )!;
+            expect(fromAnchor.map((line) => line.id)).not.toContain(listedShort.id);
+            expect(
+                fromAnchor.map((line) =>
+                    line.nodes
+                        .slice(1)
+                        .map((node) => node.san)
+                        .join(" "),
+                ),
+            ).toEqual(long);
+            const branch = fromAnchor[0].path.slice(0, 4);
+            expect(collectLines(tree, side, marked, "practice", branch)).toHaveLength(3);
+            const remaining = [...fromAnchor];
+            for (const line of fromAnchor) {
+                expect(chooseLine(remaining, side, "sequential", new Map(), new Map()).id).toBe(
+                    line.id,
+                );
+                remaining.shift();
+            }
+            expect(collectLines(tree, side, [], "practice", branch)).toHaveLength(3);
+            const merged = groupLineSchedules(
+                fromAnchor,
+                new Map(),
+                true,
+                (item) => item.transpositionKey,
+            );
+            expect(merged).toHaveLength(side === "black" ? 2 : 3);
+            expect(
+                merged
+                    .flatMap(({ line, alternatives }) => [line, ...alternatives])
+                    .map((line) => line.id)
+                    .sort(),
+            ).toEqual(fromAnchor.map((line) => line.id).sort());
+            expect(JSON.stringify(tree.root)).toBe(before);
+        },
+    );
+
+    it("suppresses covered prefixes from the beginning without deleting their historical IDs", () => {
+        const tree = fixture(["e4 Nf6 Nf3 d6 d3 e5 Nc3", "e4 d6 Nf3 Nf6 d3 e5 Nc3 Be7 Be2"]);
+        const [short, long] = collectLines(tree, "white", [], "viewer");
+        expect(collectLines(tree, "white", [])).toEqual([long]);
+        expect(collectLines(tree, "white", [], "practice", short.path)).toEqual([short]);
+        expect(collectLines(tree, "white", [], "viewer").map(({ id }) => id)).toEqual([
+            short.id,
+            long.id,
+        ]);
+    });
+
+    it("keeps duplicate PGN subtrees with the same trainee move eligible", () => {
+        const short = fixture(["e4 e5 Nf3"]);
+        const long = fixture(["e4 e5 Nf3 Nc6 Bb5", "e4 e5 Nf3 Nf6 Nxe5", "e4 c5 Nf3"]);
+        // PGN parsers retain repeated move strings in separate variation trees.
+        const root = { ...short.root, children: [...short.root.children, ...long.root.children] };
+        const tree = lineCatalog(root);
+        const sequences = ["1.e4 e5 2.Nf3 Nc6 3.Bb5", "1.e4 e5 2.Nf3 Nf6 3.Nxe5", "1.e4 c5 2.Nf3"];
+        expect(collectLines(tree, "white", []).map((line) => lineText(line))).toEqual(sequences);
+        expect(collectLines(tree, "white", [0]).map((line) => lineText(line))).toEqual(sequences);
+        expect(root.children).toHaveLength(2);
+    });
+
+    it("retains an explicitly saved shorter endpoint and each of its nested continuations", () => {
+        const tree = fixture([
+            "e4 e5 Nf3 Nc6 Bb5 a6 Ba4",
+            "e4 e5 Nf3 Nc6 Bb5 Nf6 O-O",
+            "e4 c5 Nf3",
+        ]);
+        const anchor = [0, 0];
+        const [long] = collectLines(tree, "white", anchor);
+        const updatedRoot = structuredClone(tree.root);
+        const end = getNodeAtPath(updatedRoot, long.path.slice(0, 3));
+        end.comment = "Keep this drill. [%lineend] [%cal Gf3g5]";
+        const updated = lineCatalog(updatedRoot);
+        const lines = collectLines(updated, "white", anchor);
+        expect(lines).toHaveLength(3);
+        const endpoint = lines[0];
+        expect(endpoint.nodes.at(-1)).toBe(end);
+        expect(collectLines(updated, "white", [], "practice", long.path.slice(0, 5))).toHaveLength(
+            2,
+        );
+        expect(end.comment).toBe("Keep this drill. [%lineend] [%cal Gf3g5]");
+    });
+
     it("starts at a transposed leaf without adding a move to the PGN", () => {
         const tree = fixture(["Nf3 d5 g3 Nf6", "g3 d5 Nf3 Nf6 Bg2"]);
         const before = JSON.stringify(tree.root);
