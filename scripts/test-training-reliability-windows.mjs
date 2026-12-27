@@ -256,6 +256,12 @@ export async function verifyTrainingReliability({
     assert.equal(await js(() => document.querySelectorAll("[data-played-moves] button").length), 0);
     await move("a2", "a3");
     await phase("failed");
+    await wait(
+      () => [...document.querySelectorAll("[data-line-actions] button")].some(
+        (button) => button.textContent.trim() === "Retry line" && !button.disabled,
+      ),
+      "the failed review has been saved",
+    );
     await click('[data-played-moves] button[aria-label="Last move"]');
     await at("e4 e5 Nf3");
     await arrows("ArrowLeft", 1);
