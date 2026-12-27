@@ -1,0 +1,176 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { connect, evaluate, invoke, until } from "./windows-webview.mjs";
+
+assert.equal(process.platform, "win32");
+assert.equal(process.env.GITHUB_ACTIONS, "true");
+const [stable, candidate, output, recovery] = process.argv.slice(2);
+const profile = join(process.env.APPDATA, "io.github.rgilbery1234.chessora");
+const source = join(profile, "Preview acceptance");
+const executable = join(process.env.LOCALAPPDATA, "Chessora", "chessora.exe");
+const pgn = join(source, "Preserve repertoire.pgn");
+const sidecar = join(source, "Preserve repertoire.info");
+const file = join(source, "reference.db3");
+const index = join(source, "reference.ecsi");
+const fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+const engineDir = join(profile, "engines");
+const engineFile = join(engineDir, "engines.json");
+const stored = {
+  "piece-set": '"merida"',
+  "board-image": '"wood.jpg"',
+  "mantine-color-scheme": "dark",
+  "reference-database": JSON.stringify(file),
+  "chessora-update-preferences": JSON.stringify({
+    automatic: false,
+    notify: true,
+    download: false,
+    skipped: "",
+  }),
+  [`deck-${pgn}-0`]: JSON.stringify({
+    positions: [
+      {
+        fen,
+        answer: "e4",
+        card: {
+          due: "2025-01-05T00:00:00.000Z",
+          stability: 4,
+          difficulty: 5,
+          elapsed_days: 0,
+          scheduled_days: 4,
+          reps: 1,
+          lapses: 0,
+          state: 2,
+          last_review: "2025-01-01T00:00:00.000Z",
+        },
+      },
+    ],
+    logs: [],
+  }),
+};
+const tracked = [file, index, pgn, sidecar, engineFile];
+const search = (socket) =>
+  invoke(socket, "search_position", {
+    file,
+    query: { position: { type_: "exact", fen } },
+    includeGames: false,
+    tabId: "preview-acceptance",
+  });
+const readSettings = (socket) =>
+  evaluate(
+    socket,
+    `Object.fromEntries(${JSON.stringify(Object.keys(stored))}.map(key => [key, localStorage.getItem(key)]))`,
+  );
+
+async function withInstallation(installer, version, port, test) {
+  execFileSync(resolve(installer), ["/S"], { timeout: 120000 });
+  const app = spawn(executable, [], {
+    env: {
+      ...process.env,
+      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port} --remote-debugging-address=127.0.0.1`,
+    },
+    stdio: "ignore",
+  });
+  const closed = once(app, "close");
+  let socket;
+  try {
+    const target = await until(async () => {
+      const tabs = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+      return tabs.find((tab) => tab.type === "page" && tab.webSocketDebuggerUrl);
+    }, `Chessora ${version} WebView`);
+    socket = await connect(target.webSocketDebuggerUrl);
+    await until(() => evaluate(socket, "Boolean(window.__TAURI_INTERNALS__?.invoke)"), "Tauri IPC");
+    assert.equal(await invoke(socket, "plugin:app|version", {}), version);
+    await test(socket);
+  } finally {
+    socket?.close();
+    if (app.exitCode === null) {
+      execFileSync(
+        "pwsh",
+        [
+          "-NoProfile",
+          "-Command",
+          `$app = Get-Process -Id ${app.pid} -ErrorAction SilentlyContinue; if ($app) { [void]$app.CloseMainWindow(); if (!$app.WaitForExit(10000)) { $app.Kill() } }`,
+        ],
+        { timeout: 15000 },
+      );
+    }
+    await closed;
+  }
+}
+
+mkdirSync(source, { recursive: true });
+writeFileSync(pgn, '[Event "Preserve repertoire"]\n[Result "*"]\n\n1. e4 e5 *\n');
+writeFileSync(sidecar, JSON.stringify({ type: "repertoire", tags: ["Preview acceptance"] }));
+let before;
+let stats;
+let modified;
+await withInstallation(stable, "0.15.8", 41786, async (socket) => {
+  mkdirSync(engineDir, { recursive: true });
+  writeFileSync(
+    engineFile,
+    JSON.stringify([
+      {
+        type: "local",
+        id: "acceptance-engine",
+        name: "Acceptance Engine",
+        version: "1",
+        path: join(engineDir, "acceptance-engine.exe"),
+        enabled: false,
+      },
+    ]),
+  );
+  await invoke(socket, "install_reference_database", {
+    id: "preview-acceptance",
+    source: pgn,
+    destination: file,
+    title: "Reference",
+    description: null,
+    extraSources: null,
+    remote: false,
+  });
+  stats = await search(socket);
+  assert.ok(stats[0].some(({ move }) => move === "e4"));
+  before = tracked.map((path) => readFileSync(path));
+  modified = statSync(index).mtimeMs;
+  await evaluate(
+    socket,
+    `(${JSON.stringify(Object.entries(stored))}).forEach(([key,value]) => localStorage.setItem(key,value)); true`,
+  );
+  assert.deepEqual(await readSettings(socket), stored);
+});
+async function confirmPreservation(socket) {
+  assert.deepEqual(await readSettings(socket), stored);
+  assert.deepEqual(await search(socket), stats);
+  assert.equal(statSync(index).mtimeMs, modified);
+  assert.deepEqual(
+    tracked.map((path) => readFileSync(path)),
+    before,
+  );
+}
+await withInstallation(candidate, "0.15.9", 41787, confirmPreservation);
+if (recovery === "--recovery") {
+  await withInstallation(stable, "0.15.8", 41788, confirmPreservation);
+}
+mkdirSync(output, { recursive: true });
+writeFileSync(
+  join(output, "stable-profile-preserved.json"),
+  JSON.stringify(
+    {
+      from: "0.15.8",
+      to: "0.15.9",
+      database: true,
+      indexReused: true,
+      repertoire: true,
+      training: true,
+      boardPreferences: true,
+      updatePreferences: true,
+      engineConfiguration: true,
+      ...(recovery === "--recovery" && { recoveryVersion: "0.15.8" }),
+    },
+    null,
+    2,
+  ),
+);

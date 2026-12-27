@@ -71,7 +71,7 @@ export function getMoveText(
             for (const annotation of tree.annotations) {
                 if (annotation === "") continue;
                 moveText += isBasicAnnotation(annotation)
-                    ? tree.annotations
+                    ? annotation
                     : ` $${ANNOTATION_INFO[annotation].nag}`;
             }
         }
@@ -401,7 +401,8 @@ function innerParsePGN(tokens: Token[], fen: string = INITIAL_FEN, halfMoves = 0
             }
 
             // Strip [%timestamp N] annotations (chess.com export format) from comment text
-            root.comment = comment.text.replace(/\s?\[%timestamp\s+\d+\]\s?/g, " ").trim();
+            const prose = comment.text.replace(/\s?\[%timestamp\s+\d+\]\s?/g, " ").trim();
+            if (prose) root.comment = root.comment ? `${root.comment}\n${prose}` : prose;
         } else if (token.type === "ParenOpen") {
             const variation = [];
             let subvariations = 0;

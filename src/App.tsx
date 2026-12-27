@@ -12,10 +12,9 @@ import { Notifications } from "@mantine/notifications";
 import { createRouter, RouterProvider } from "@tanstack/react-router";
 import { getMatches } from "@tauri-apps/plugin-cli";
 import { listen } from "@tauri-apps/api/event";
-import { attachConsole, error, info, warn } from "@tauri-apps/plugin-log";
+import { attachConsole, info, warn } from "@tauri-apps/plugin-log";
 import { getDefaultStore, useAtom, useAtomValue, useSetAtom } from "jotai";
 import { ContextMenuProvider } from "mantine-contextmenu";
-import posthog from "posthog-js";
 import { useEffect, useRef } from "react";
 import { DndProvider } from "react-dnd";
 import { HTML5Backend } from "react-dnd-html5-backend";
@@ -25,14 +24,12 @@ import {
   fontSizeAtom,
   pieceSetAtom,
   primaryColorAtom,
-  referenceDbAtom,
   spellCheckAtom,
   storedDatabasesDirAtom,
   storedDocumentDirAtom,
   storedEnginesDirAtom,
   storedPuzzlesDirAtom,
   tabsAtom,
-  telemetryEnabledAtom,
 } from "./state/atoms";
 
 import "@/styles/chessgroundBaseOverride.css";
@@ -56,10 +53,8 @@ const colorSchemeManager = localStorageColorSchemeManager({
   key: "mantine-color-scheme",
 });
 
-import { getVersion } from "@tauri-apps/api/app";
-import { ask } from "@tauri-apps/plugin-dialog";
-import { relaunch } from "@tauri-apps/plugin-process";
-import { check } from "@tauri-apps/plugin-updater";
+import UpdateDialog from "@/features/updates/UpdateDialog";
+import { checkOnStartup } from "@/features/updates/updater";
 import ErrorComponent from "@/components/ErrorComponent";
 import { getDatabasesDir, getDocumentDir, getEnginesDir, getPuzzlesDir } from "@/utils/directories";
 import { initUserAgent } from "@/utils/http";
@@ -116,33 +111,6 @@ declare module "@tanstack/react-router" {
   }
 }
 
-const checkForUpdates = async () => {
-  try {
-    const update = await check();
-    if (update) {
-      const yes = await ask("Do you want to install the new version now?", {
-        title: "New version available",
-      });
-      if (yes) {
-        await update.downloadAndInstall();
-        await relaunch();
-      }
-    }
-  } catch (e) {
-    error(`Failed to check for updates: ${e}`);
-  }
-};
-
-const preloadReferenceDb = async (store: ReturnType<typeof getDefaultStore>) => {
-  const referenceDb = store.get(referenceDbAtom);
-  if (referenceDb) {
-    info(`Preloading reference database: ${referenceDb}`);
-    commands.preloadReferenceDb(referenceDb).catch((e: unknown) => {
-      info(`Failed to preload reference database: ${e}`);
-    });
-  }
-};
-
 function useAppStartup() {
   const initialized = useRef(false);
   const [, setTabs] = useAtom(tabsAtom);
@@ -156,25 +124,10 @@ function useAppStartup() {
       await commands.closeSplashscreen();
       await initUserAgent();
 
+      checkOnStartup();
       const detach = await attachConsole();
       info("React app started successfully");
 
-      checkForUpdates();
-
-      const store = getDefaultStore();
-      const telemetryEnabled = store.get(telemetryEnabledAtom);
-
-      posthog.init("phc_kgEBtifs0EgWlrl4ROYEbnsQ1b7BS2W5BKLNyXe7f8z", {
-        api_host: "https://app.posthog.com",
-        autocapture: false,
-        capture_pageview: false,
-        capture_pageleave: false,
-        disable_session_recording: true,
-      });
-
-      if (telemetryEnabled) {
-        posthog.capture("app_started", { version: await getVersion() });
-      }
       try {
         const matches = await getMatches();
         if (matches.args.file.occurrences > 0) {
@@ -187,8 +140,6 @@ function useAppStartup() {
       } catch (e) {
         warn(`Failed to parse CLI args: ${e}`);
       }
-
-      await preloadReferenceDb(store);
 
       return detach;
     };
@@ -285,6 +236,7 @@ export default function App() {
         <ContextMenuProvider>
           <Notifications />
           <RouterProvider router={router} />
+          <UpdateDialog />
         </ContextMenuProvider>
       </MantineProvider>
     </DndProvider>

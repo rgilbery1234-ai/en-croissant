@@ -58,6 +58,22 @@ export function createZodStorage<Value>(
     };
 }
 
+const pendingWrites = new Set<Promise<unknown>>();
+
+export function trackFileStorageWrite<T>(result: PromiseLike<T>) {
+    const write = Promise.resolve(result);
+    pendingWrites.add(write);
+    const done = () => {
+        pendingWrites.delete(write);
+    };
+    void write.then(done, done);
+    return write;
+}
+
+export async function flushFileStorageWrites() {
+    while (pendingWrites.size) await Promise.all(pendingWrites);
+}
+
 export function createAsyncZodStorage<Input, Output>(
     schema: z.ZodType<Output, z.ZodTypeDef, Input>,
     storage: AsyncStringStorage,
@@ -86,10 +102,10 @@ export function createAsyncZodStorage<Input, Output>(
             }
         },
         async setItem(key, value) {
-            storage.setItem(key, JSON.stringify(value, null, 4));
+            await trackFileStorageWrite(storage.setItem(key, JSON.stringify(value, null, 4)));
         },
         async removeItem(key) {
-            storage.removeItem(key);
+            await trackFileStorageWrite(storage.removeItem(key));
         },
     };
 }

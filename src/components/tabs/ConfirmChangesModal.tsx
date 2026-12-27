@@ -1,7 +1,7 @@
 import { Button, Group, Modal, Stack, Text } from "@mantine/core";
 import { useLoaderData } from "@tanstack/react-router";
 import { useAtom } from "jotai";
-import { useContext } from "react";
+import { useContext, useState } from "react";
 import { currentTabAtom } from "@/state/atoms";
 import { saveToFile } from "@/utils/tabs";
 import { TreeStateContext } from "../common/TreeStateContext";
@@ -19,8 +19,10 @@ function ConfirmChangesModal({
   const store = useContext(TreeStateContext)!;
   const { documentDir } = useLoaderData({ from: "/" });
 
+  const [saving, setSaving] = useState(false);
+
   function save() {
-    saveToFile({
+    return saveToFile({
       dir: documentDir,
       setCurrentTab,
       tab: currentTab,
@@ -30,7 +32,13 @@ function ConfirmChangesModal({
   }
 
   return (
-    <Modal withCloseButton={false} opened={opened} onClose={toggle}>
+    <Modal
+      withCloseButton={false}
+      opened={opened}
+      onClose={() => {
+        if (!saving) toggle();
+      }}
+    >
       <Stack>
         <div>
           <Text fz="lg" fw="bold" mb={10}>
@@ -42,6 +50,7 @@ function ConfirmChangesModal({
         <Group justify="right">
           <Button
             variant="default"
+            disabled={saving}
             onClick={() => {
               closeTab();
               toggle();
@@ -50,10 +59,18 @@ function ConfirmChangesModal({
             Close Without Saving
           </Button>
           <Button
-            onClick={() => {
-              save();
-              closeTab();
-              toggle();
+            loading={saving}
+            onClick={async () => {
+              if (saving) return;
+              setSaving(true);
+              try {
+                if (await save()) {
+                  closeTab();
+                  toggle();
+                }
+              } finally {
+                setSaving(false);
+              }
             }}
           >
             Save and Close

@@ -18,6 +18,7 @@ import {
   IconArticle,
   IconArticleOff,
   IconEye,
+  IconHierarchy,
   IconEyeOff,
   IconLayoutList,
   IconList,
@@ -27,7 +28,8 @@ import {
 import { INITIAL_FEN } from "chessops/fen";
 import equal from "fast-deep-equal";
 import { useAtom, useAtomValue } from "jotai";
-import React, { memo, useContext, useEffect, useRef, useState } from "react";
+import { memoize } from "proxy-memoize";
+import React, { memo, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useHotkeys } from "react-hotkeys-hook";
 import { useTranslation } from "react-i18next";
 import { useStore } from "zustand";
@@ -41,17 +43,27 @@ import {
 } from "@/state/atoms";
 import { keyMapAtom } from "@/state/keybinds";
 import { formatScore } from "@/utils/score";
-import { getNodeAtPath, type TreeNode } from "@/utils/treeReducer";
-import CompleteMoveCell from "./CompleteMoveCell";
+import type { TreeNode } from "@/utils/treeReducer";
+import CompleteMoveCell, { NotationContext } from "./CompleteMoveCell";
 import styles from "./GameNotation.module.css";
+import { createNotationSelection, indexNotationPositions } from "./notationStore";
 import OpeningName from "./OpeningName";
 
-function GameNotation({ topBar, controls }: { topBar?: boolean; controls?: React.ReactNode }) {
+function GameNotation({
+  topBar,
+  controls,
+  openExplorer,
+}: {
+  topBar?: boolean;
+  controls?: React.ReactNode;
+  openExplorer?: () => void;
+}) {
   const store = useContext(TreeStateContext)!;
+  const root = useStore(store, (s) => s.root);
   const currentFen = useStore(store, (s) => s.currentNode().fen);
   const copyPgn = useStore(store, (s) => s.copyPgn);
   const headers = useStore(store, (s) => s.headers);
-  const rootComment = useStore(store, (s) => s.root.comment);
+  const rootComment = root.comment;
 
   const viewport = useRef<HTMLDivElement>(null);
   const targetRef = useRef<HTMLSpanElement>(null);
@@ -77,6 +89,13 @@ function GameNotation({ topBar, controls }: { topBar?: boolean; controls?: React
   const [invisibleValue, setInvisible] = useAtom(currentInvisibleAtom);
   const invisible = topBar && invisibleValue;
   const showVariations = useAtomValue(currentShowVariationsAtom);
+  const subscribeToMove = useMemo(() => createNotationSelection(store), [store]);
+  const indexPositions = useMemo(() => memoize(indexNotationPositions), []);
+  const transpositions = showVariations ? indexPositions(root) : null;
+  const notation = useMemo(
+    () => ({ subscribeToMove, transpositions }),
+    [subscribeToMove, transpositions],
+  );
   const showComments = useAtomValue(currentShowCommentsAtom);
   const [tableView, setTableView] = useAtom(tableViewAtom);
   const colorScheme = useColorScheme();
@@ -97,7 +116,7 @@ function GameNotation({ topBar, controls }: { topBar?: boolean; controls?: React
           </>
         )}
         <Stack h="100%" gap={0} style={{ flex: 1, minWidth: 0 }}>
-          {topBar && <NotationHeader />}
+          {topBar && <NotationHeader openExplorer={openExplorer} />}
           <ScrollArea flex={1} offsetScrollbars scrollbars="y" viewportRef={viewport}>
             <Stack gap="xs">
               <Box>
@@ -114,13 +133,21 @@ function GameNotation({ topBar, controls }: { topBar?: boolean; controls?: React
                     <Comment comment={rootComment} />
                   </Box>
                 )}
-                {tableView ? (
-                  <TableNotation targetRef={targetRef} />
-                ) : (
-                  <Box pt="md" px="sm">
-                    <RenderVariationTree targetRef={targetRef} nodePath={[]} depth={0} first />
-                  </Box>
-                )}
+                <NotationContext.Provider value={notation}>
+                  {tableView ? (
+                    <TableNotation targetRef={targetRef} />
+                  ) : (
+                    <Box pt="md" px="sm">
+                      <RenderVariationTree
+                        node={root}
+                        targetRef={targetRef}
+                        nodePath={[]}
+                        depth={0}
+                        first
+                      />
+                    </Box>
+                  )}
+                </NotationContext.Provider>
               </Box>
               <Box pb="md">
                 {headers.result !== "*" && (
@@ -145,7 +172,7 @@ function GameNotation({ topBar, controls }: { topBar?: boolean; controls?: React
   );
 }
 
-function NotationHeader() {
+function NotationHeader({ openExplorer }: { openExplorer?: () => void }) {
   const { t } = useTranslation();
   const [invisible, setInvisible] = useAtom(currentInvisibleAtom);
   const [showComments, setShowComments] = useAtom(currentShowCommentsAtom);
@@ -156,6 +183,13 @@ function NotationHeader() {
       <Group justify="space-between" px="sm">
         <OpeningName />
         <Group gap="sm">
+          {openExplorer && (
+            <Tooltip label="Repertoire Explorer">
+              <ActionIcon aria-label="Open repertoire explorer" onClick={openExplorer}>
+                <IconHierarchy size="1rem" />
+              </ActionIcon>
+            </Tooltip>
+          )}
           <Tooltip label={invisible ? t("Notation.ShowMoves") : t("Notation.HideMoves")}>
             <ActionIcon onClick={() => setInvisible((v) => !v)}>
               {invisible ? <IconEyeOff size="1rem" /> : <IconEye size="1rem" />}
@@ -187,20 +221,20 @@ function NotationHeader() {
 
 const RenderVariationTree = memo(
   function RenderVariationTree({
+    node,
     nodePath,
     depth,
     first,
     targetRef,
   }: {
+    node: TreeNode;
     nodePath: number[];
     depth: number;
     first?: boolean;
     targetRef: React.RefObject<HTMLSpanElement | null>;
   }) {
-    const store = useContext(TreeStateContext)!;
     const showVariations = useAtomValue(currentShowVariationsAtom);
     const showComments = useAtomValue(currentShowCommentsAtom);
-    const node = useStore(store, (s) => getNodeAtPath(s.root, nodePath));
     const variations = node.children;
 
     const variationNodes = showVariations
@@ -220,7 +254,12 @@ const RenderVariationTree = memo(
                 showComments={showComments}
                 first
               />
-              <RenderVariationTree targetRef={targetRef} nodePath={newPath} depth={depth + 2} />
+              <RenderVariationTree
+                node={variation}
+                targetRef={targetRef}
+                nodePath={newPath}
+                depth={depth + 2}
+              />
             </React.Fragment>
           );
         })
@@ -246,14 +285,22 @@ const RenderVariationTree = memo(
         <VariationCell moveNodes={variationNodes} />
 
         {node.children.length > 0 && (
-          <RenderVariationTree targetRef={targetRef} nodePath={mainLinePath} depth={depth + 1} />
+          <RenderVariationTree
+            node={variations[0]}
+            targetRef={targetRef}
+            nodePath={mainLinePath}
+            depth={depth + 1}
+          />
         )}
       </>
     );
   },
   (prev, next) => {
     return (
-      equal(prev.nodePath, next.nodePath) && prev.depth === next.depth && prev.first === next.first
+      prev.node === next.node &&
+      equal(prev.nodePath, next.nodePath) &&
+      prev.depth === next.depth &&
+      prev.first === next.first
     );
   },
 );
@@ -480,6 +527,7 @@ const TableNotation = memo(function TableNotation({
                             first
                           />
                           <RenderVariationTree
+                            node={variation}
                             targetRef={targetRef}
                             nodePath={variationPath}
                             depth={1}
