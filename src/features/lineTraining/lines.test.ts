@@ -13,6 +13,7 @@ import {
     lineText,
     nextMove,
     review,
+    resolveLinePath,
     status,
 } from "./lines";
 import { deckKey } from "./storage";
@@ -170,6 +171,16 @@ describe("saved line selection", () => {
         expect(collectLines(tree, "white", []).map((line) => lineText(line))).toEqual(sequences);
         expect(collectLines(tree, "white", [0]).map((line) => lineText(line))).toEqual(sequences);
         expect(root.children).toHaveLength(2);
+    });
+
+    it("resolves scope through a repeated move and retains the chosen occurrence", () => {
+        const first = fixture(["e4 e5 Nf3"]);
+        const second = fixture(["e4 c5 Nf3"]);
+        const root = { ...first.root, children: [...first.root.children, ...second.root.children] };
+        expect(resolveLinePath(root, ["e4", "c5", "Nf3"])).toEqual([1, 0, 0]);
+        expect(resolveLinePath(root, ["e4", "c5"], [0, 0])).toEqual([1, 0]);
+        expect(resolveLinePath(root, ["e4"], [1])).toEqual([1]);
+        expect(resolveLinePath(root, ["e4", "d5"])).toBeUndefined();
     });
 
     it("retains an explicitly saved shorter endpoint and each of its nested continuations", () => {

@@ -353,6 +353,10 @@ export async function verifyTrainingReliability({
       "the Sicilian training scope is selected",
       scope,
     );
+    await wait(
+      () => document.querySelector("#topRight")?.innerText.includes("1 / 1 · 100%"),
+      "the Lines panel counts only the selected branch",
+    );
   }
   assert.equal((await prefs()).start, "marked");
   if (simplified) {

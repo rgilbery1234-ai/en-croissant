@@ -302,3 +302,29 @@ it("stops without writing an unfinished attempt and can train a different scope 
   await act(async () => trainer.stop());
   expect(saveReview).toHaveBeenCalledTimes(1);
 });
+
+it("restores an Explorer scope that passes through a repeated PGN move", async () => {
+  const main = store.getState().root;
+  const other = createTreeStore();
+  other.getState().makeMoves({ payload: ["e4", "e5", "Nf3"] });
+  await act(async () => {
+    trainer.stop();
+    store.setState({
+      root: { ...main, children: [...main.children, ...other.getState().root.children] },
+    });
+  });
+  await act(async () => trainer.selectBranch([1, 0], false));
+  expect(trainer.selectedBranch).toEqual([1, 0]);
+  await act(async () => trainer.start(true));
+  expect(trainer.session?.total).toBe(1);
+  expect(trainer.session?.run.line.nodes[2].san).toBe("e5");
+  await act(async () => root.unmount());
+  root = createRoot(document.createElement("div"));
+  // Older preferences only saved SAN and have no occurrence path hint.
+  vi.mocked(loadLinePreferences).mockResolvedValue({ branch: ["e4", "e5"] });
+  await act(async () => render(0));
+  expect(trainer.selectedBranch).toEqual([1, 0]);
+  await act(async () => trainer.start(true));
+  expect(trainer.session?.total).toBe(1);
+  expect(trainer.session?.run.line.nodes[2].san).toBe("e5");
+});

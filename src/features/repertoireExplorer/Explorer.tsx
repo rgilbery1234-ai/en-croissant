@@ -29,7 +29,7 @@ import {
 } from "@tabler/icons-react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useAtom, useAtomValue } from "jotai";
-import { useContext, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useHotkeys } from "react-hotkeys-hook";
 import { useStore } from "zustand";
 import type { FileMetadata } from "@/components/files/file";
@@ -516,11 +516,14 @@ export default function Explorer({
     return details;
   }, [rows, sourcePrefs.names]);
 
-  function anchorFor(model: Chapter, path: number[], liveChapter: boolean) {
-    if (start === "marked") return model.markedStart?.length ? model.markedStart : undefined;
-    if (start === "current") return liveChapter ? currentAnchor : path;
-    return beginning;
-  }
+  const anchorFor = useCallback(
+    (model: Chapter, path: number[], liveChapter: boolean) => {
+      if (start === "marked") return model.markedStart?.length ? model.markedStart : undefined;
+      if (start === "current") return liveChapter ? currentAnchor : path;
+      return beginning;
+    },
+    [start, currentAnchor],
+  );
 
   const eligiblePool = useMemo(() => {
     const pools = new WeakMap<Entry, WeakMap<number[], Line[]>>();
@@ -576,7 +579,7 @@ export default function Explorer({
       countsByEntry.set(entry, counts);
       return counts;
     };
-  }, [merge, now, start, currentAnchor, sourceFile.path, file.path, chapter, eligiblePool]);
+  }, [merge, now, anchorFor, sourceFile.path, file.path, chapter, eligiblePool]);
 
   const list = useVirtualizer({
     count: rows.length,

@@ -81,6 +81,26 @@ export function traceLinePath(root: TreeNode, path: number[]) {
     return nodes;
 }
 
+export function resolveLinePath(root: TreeNode, moves: string[], preferred?: number[]) {
+    if (preferred?.length === moves.length) {
+        const trail = traceLinePath(root, preferred);
+        if (trail.length && moves.every((move, i) => trail[i + 1].san === move)) return preferred;
+    }
+    const path: number[] = [];
+    function match(node: TreeNode): boolean {
+        if (path.length === moves.length) return true;
+        const san = moves[path.length];
+        for (let i = 0; i < node.children.length; i++) {
+            if (node.children[i].san !== san) continue;
+            path.push(i);
+            if (match(node.children[i])) return true;
+            path.pop();
+        }
+        return false;
+    }
+    return match(root) ? path : undefined;
+}
+
 const lineEndMarker = /\[%lineend\]/i;
 
 // Keep comment edits from rebuilding the trainer unless an endpoint changed.

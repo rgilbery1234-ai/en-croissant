@@ -28,6 +28,7 @@ import {
     nextMove,
     review,
     reviewEnd,
+    resolveLinePath,
     traceLinePath,
     trainingEndpointSignature,
     type Run,
@@ -126,19 +127,14 @@ export function useLineTraining(enabled: boolean, file: string, chapter: number)
     );
     const [scopes, setScopes] = useAtom(lineScopes);
     const branch = scopes[scope];
+    const [savedBranchPath, setSavedBranchPath] = useState<{ scope: string; path?: number[] }>();
     const branchRoot = useStore(store, (state) => (branch ? state.root : undefined));
-    const selectedBranch = useMemo(() => {
-        if (!branch || !branchRoot) return undefined;
-        let node = branchRoot;
-        const path: number[] = [];
-        for (const san of branch) {
-            const index = node.children.findIndex((child) => child.san === san);
-            if (index < 0) return undefined;
-            path.push(index);
-            node = node.children[index];
-        }
-        return path;
-    }, [branch, branchRoot]);
+    const preferredPath = savedBranchPath?.scope === scope ? savedBranchPath.path : undefined;
+    const selectedBranch = useMemo(
+        () =>
+            branch && branchRoot ? resolveLinePath(branchRoot, branch, preferredPath) : undefined,
+        [branch, branchRoot, preferredPath],
+    );
     function setSettings(change: Settings | ((previous: Settings) => Settings)) {
         setStoredSettings((previous) => {
             const next = typeof change === "function" ? change(previous) : change;
@@ -156,9 +152,10 @@ export function useLineTraining(enabled: boolean, file: string, chapter: number)
             return next;
         });
     }
-    function saveBranch(moves: string[]) {
+    function saveBranch(moves: string[], path: number[]) {
+        setSavedBranchPath({ scope, path });
         applyBranch(moves);
-        void saveLinePreference({ id: scope, value: moves }).catch(() => {
+        void saveLinePreference({ id: scope, value: moves, branchPath: path }).catch(() => {
             setError("Could not save the training scope. Try again.");
         });
     }
@@ -177,11 +174,11 @@ export function useLineTraining(enabled: boolean, file: string, chapter: number)
         }
         if (
             moves.length !== (branch?.length ?? 0) ||
-            moves.some((move, i) => move !== branch?.[i])
+            path.some((step, i) => step !== selectedBranch?.[i])
         ) {
             setSummary(undefined);
         }
-        saveBranch(moves);
+        saveBranch(moves, path);
         if (navigate) store.getState().goToMove(path);
         showViewer(false);
     }
@@ -272,6 +269,7 @@ export function useLineTraining(enabled: boolean, file: string, chapter: number)
                 if (!cancelled) {
                     if (preferences.settings) setStoredSettings(preferences.settings);
                     if (preferences.branch) {
+                        setSavedBranchPath({ scope, path: preferences.branchPath });
                         const moves = preferences.branch;
                         setScopes((previous) => {
                             const updated = { ...previous };
